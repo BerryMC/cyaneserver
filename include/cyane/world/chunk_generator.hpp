@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "cyane/world/biome.hpp"
+#include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/gen_layer_chain.hpp"
 #include "cyane/world/blocks.hpp"
@@ -664,6 +665,42 @@ private:
                             }
                             break;
                         }
+                    }
+                }
+            }
+        }
+
+        // BiomeDesert.decorate：1/1000 生成沙漠水井
+        if (b.id == 2 || b.id == 17) {
+            if (rand.next_int(1000) == 0) {
+                const int sx = rand.next_int(16) + 8;
+                const int sz = rand.next_int(16) + 8;
+                // 目标列必须落在本区块内（区块外无法安全取高度）
+                if (sx < 16 && sz < 16) {
+                    int sy = 0;
+                    for (int y = 255; y >= 1; --y) {
+                        if (chunk.block_at(static_cast<std::size_t>(sx), y,
+                                           static_cast<std::size_t>(sz)) != kStateAir) {
+                            sy = y + 1;
+                            break;
+                        }
+                    }
+                    if (sy > 2) {
+                        gen::BlockTarget target{
+                            .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz)
+                                -> std::uint16_t {
+                                if (wy < 0 || wy >= kChunkSizeY) return kStateAir;
+                                const int lx = wx - chunk.pos().world_x();
+                                const int lz = wz - chunk.pos().world_z();
+                                if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return kStateAir;
+                                return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                                      static_cast<std::size_t>(lz));
+                            },
+                            .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz,
+                                            std::uint16_t state) {
+                                chunk.set_block_state(wx, wy, wz, state);
+                            }};
+                        (void)gen::generate_desert_well(target, x * 16 + sx, sy, z * 16 + sz);
                     }
                 }
             }

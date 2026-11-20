@@ -73,7 +73,7 @@
     退化为比较 `getTempCategory()`，且 MEDIUM 与任何类别都算匹配
   · Shore 另需 `c(int)`/`d(int)` 两个谓词与丛林特例、`Biome.getBiome` 映射、WorldType 分支，以及把生成器从自创 sin/cos 气候函数切到 GenLayer 链 | 进行中 |
 | GEN-02 | 装饰 | `world.hpp` populate 级联 | `Chunk.java:1041-1070` | 完成：`terrain_populated` 标志、四向级联、矿脉/装饰移入 populate、原版种子派生、写穿邻区块、首次访问铺 3×3 生成半径。特征本身仍按局部坐标生成，跨边界靠 spill 回调（`5302201`/第 3 步） | 已修 |
-| GEN-03 | 结构 | `structure.hpp` 仅 136 行 | `MapGenStructure` 全家族 | 矿井/村庄/要塞/神殿/海底神殿/府邸/下界要塞/末地城全部缺失；地牢/水井/化石写好但未接线 | 待修 |
+| GEN-03 | 结构 | `gen_target.hpp` / `gen_dungeon.hpp` / `gen_desert_well.hpp` | `MapGenStructure` 全家族 | 已完成：散落结构放置判定、`StructureBoundingBox` 相交、地牢（开凿，缺箱子/刷怪笼）、沙漠水井。**仍缺**：矿井/要塞/神殿/海底神殿/府邸/下界要塞/末地城/村庄，以及地牢的箱子与刷怪笼 | 进行中 |
 
 ---
 

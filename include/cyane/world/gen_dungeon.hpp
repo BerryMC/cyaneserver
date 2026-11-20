@@ -1,19 +1,13 @@
 #pragma once
 
-#include <functional>
-
 #include "cyane/world/blocks.hpp"
+#include "cyane/world/gen_target.hpp"
 #include "cyane/world/noise.hpp"
 #include "cyane/world/world.hpp"
 
 namespace cyane::world::gen {
 
-// 地牢的读写目标用回调而不是直接持有 World：populate 期间 World 的互斥量
-// 已被持有，再走 world.block_at/set_block 会自锁（std::mutex 不可重入）。
-struct DungeonTarget {
-    std::function<std::uint16_t(std::int32_t, std::int32_t, std::int32_t)> get;
-    std::function<void(std::int32_t, std::int32_t, std::int32_t, std::uint16_t)> set;
-};
+using DungeonTarget = BlockTarget;
 
 // WorldGenDungeons.generate 的前半段（预检 + 开凿 + 墙体）。
 // 房间半径 j/k1 ∈ [2,3]，纵向 y ∈ [-1,4]，四壁/地板/天花板换成圆石，

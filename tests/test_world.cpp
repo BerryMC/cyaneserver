@@ -22,6 +22,7 @@
 #include "cyane/world/gen_layer.hpp"
 #include "cyane/world/gen_layer_island.hpp"
 #include "cyane/world/gen_layer_zoom.hpp"
+#include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/structure_seed.hpp"
 #include "cyane/world/chunk_generator.hpp"
@@ -2477,4 +2478,50 @@ CYANE_TEST(cave_replace_block_matches_vanilla) {
     CYANE_CHECK(!MapGenCaves::can_replace_block(kStateGravel, kStateWater));
     // 其他方块不替换
     CYANE_CHECK(!MapGenCaves::can_replace_block(kStateAir, kStateAir));
+}
+
+// 沙漠水井：4×4 砂岩池 + 中心水 + 四角柱 + 顶盖（WorldGenDesertWells）
+CYANE_TEST(desert_well_structure_matches_vanilla) {
+    using cyane::world::gen::BlockTarget;
+    using cyane::world::kStateSand;
+    using cyane::world::kStateSandstone;
+    using cyane::world::kStateWater;
+
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    for (int x = -4; x <= 4; ++x) {
+        for (int z = -4; z <= 4; ++z) {
+            blocks[{x, 64, z}] = kStateSand;
+            for (int y = 60; y < 64; ++y) {
+                blocks[{x, y, z}] = kStateSandstone;
+            }
+        }
+    }
+
+    CYANE_CHECK(cyane::world::gen::generate_desert_well(target, 0, 65, 0));
+    CYANE_CHECK_EQ(target.get(0, 64, 0), kStateWater);
+    CYANE_CHECK_EQ(target.get(1, 64, 0), kStateWater);
+    CYANE_CHECK_EQ(target.get(0, 64, -1), kStateWater);
+    CYANE_CHECK_EQ(target.get(0, 63, 0), kStateSandstone);
+    CYANE_CHECK_EQ(target.get(2, 63, 2), kStateSandstone);
+    CYANE_CHECK_EQ(target.get(1, 67, 1), kStateSandstone);
+    CYANE_CHECK_EQ(target.get(0, 68, 0), kStateSandstone);
+
+    std::map<std::array<int, 3>, std::uint16_t> stone_blocks;
+    BlockTarget stone_target{
+        .get = [&stone_blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = stone_blocks.find({x, y, z});
+            return it == stone_blocks.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&stone_blocks](int x, int y, int z, std::uint16_t s) {
+            stone_blocks[{x, y, z}] = s;
+        }};
+    stone_blocks[{0, 64, 0}] = cyane::world::kStateStone;
+    CYANE_CHECK(!cyane::world::gen::generate_desert_well(stone_target, 0, 65, 0));
 }
