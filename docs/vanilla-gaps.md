@@ -254,6 +254,21 @@ Rotation.values() 选朝向，50% 概率接 i = nextInt(8)+4 段 middle 纵向�
 逐个从 `ComponentScatteredFeaturePieces` 逐行转写。散落起始点按群系分派：
 沙漠(2/17)→神殿、丛林(21/22)→神庙、冰原/冷针叶林(12/30)→雪屋。
 
-**仍未实现**：endcity / mansion（pieces 是随机生长的房间图，比 igloo 复杂得多），
-以及 igloo / 神殿 / 神庙的箱子战利品表内容。
+**矿井 / 下界要塞 / 末地城已实现**：
+- `gen_mineshaft.hpp`：Room/Corridor/Cross/Stairs 四种零件与完整生长逻辑，
+  含 `canSpawnStructureAtCoords`（0.004 概率 + `nextInt(80) < max|chunk|`）；
+  已接入主世界 populate
+- `gen_nether_fortress.hpp`：14 种零件全实现，含权重淘汰与 112 格生长判定；
+  仅在无下界维度时不会被调用
+- `gen_end_city.hpp`：19 个模板组成的四类生成器（HOUSE_TOWER/TOWER/TOWER_BRIDGE/FAT_TOWER）
+  与三层塔链；末地维度未实现，暂不接入
+
+**已知偏差：结构放置的随机源与阶段**
+原版把 `MapGenStructure.generate` 放在 `generateChunk` 阶段（洞穴/峡谷之后、装饰之前），
+且各结构有自己的 `rand`；本项目在 `populate` 阶段用独立的 `structure_rand_` 跑结构，
+装饰仍用 populate 的随机源。方块结果一致，但**跨结构的随机数序列与原版不同**，
+因此同一 seed 下的结构布局不会与原版逐块对应。
+
+**仍未实现**：village / woodland mansion（房间图与地形适配最复杂），
+以及各结构的箱子战利品表内容、刷怪笼 TileEntity。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

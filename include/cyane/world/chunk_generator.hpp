@@ -12,6 +12,7 @@
 #include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/gen_fossil.hpp"
 #include "cyane/world/gen_desert_pyramid.hpp"
+#include "cyane/world/gen_mineshaft.hpp"
 #include "cyane/world/gen_jungle_temple.hpp"
 #include "cyane/world/gen_scattered.hpp"
 #include "cyane/world/gen_dungeon.hpp"
@@ -101,6 +102,14 @@ public:
                 }
             }
         }
+        // MapGenMineshaft：每个区块独立判定（nextDouble < 0.004 且 nextInt(80) < max|chunk|）
+        if (dungeon_target != nullptr) {
+            if (gen::mineshaft::generate_mineshaft_at_chunk(*dungeon_target, structure_rand_, x,
+                                                            z)) {
+                ++mineshaft_success_;
+            }
+        }
+
         // MapGenScatteredFeature：每 32×32 区块一个起始点，按群系决定结构类型
         if (dungeon_target != nullptr && gen::scattered_start(seed_, x, z)) {
             const auto& b = biome_at_block(x * 16 + 8, z * 16 + 8);
@@ -115,20 +124,20 @@ public:
             switch (b.id) {
                 case 12:  // ice_flats
                 case 30:  // cold_taiga
-                    (void)gen::generate_igloo(templates_, *dungeon_target, rand, x * 16,
+                    (void)gen::generate_igloo(templates_, *dungeon_target, structure_rand_, x * 16,
                                               ground - 1, z * 16);
                     ++igloo_success_;
                     break;
                 case 2:   // desert
                 case 17:  // desert_hills
-                    (void)gen::generate_desert_pyramid(*dungeon_target, rand, x * 16, ground - 4,
-                                                       z * 16);
+                    (void)gen::generate_desert_pyramid(*dungeon_target, structure_rand_, x * 16,
+                                                       ground - 4, z * 16);
                     ++pyramid_success_;
                     break;
                 case 21:  // jungle
                 case 22:  // jungle_hills
-                    (void)gen::generate_jungle_temple(*dungeon_target, rand, x * 16, ground - 4,
-                                                      z * 16);
+                    (void)gen::generate_jungle_temple(*dungeon_target, structure_rand_, x * 16,
+                                                      ground - 4, z * 16);
                     ++temple_success_;
                     break;
                 default:
@@ -147,6 +156,7 @@ public:
     [[nodiscard]] std::size_t igloo_success() const noexcept { return igloo_success_; }
     [[nodiscard]] std::size_t pyramid_success() const noexcept { return pyramid_success_; }
     [[nodiscard]] std::size_t temple_success() const noexcept { return temple_success_; }
+    [[nodiscard]] std::size_t mineshaft_success() const noexcept { return mineshaft_success_; }
 
     // 单个方块坐标的群系（矿脉/装饰用）
     [[nodiscard]] const biome::BiomeInfo& biome_at_block(std::int32_t bx, std::int32_t bz) {
@@ -174,7 +184,11 @@ private:
     std::size_t igloo_success_{0};
     std::size_t pyramid_success_{0};
     std::size_t temple_success_{0};
+    std::size_t mineshaft_success_{0};
     gen::TemplateStore templates_;
+    // 结构放置用独立随机源：原版的 MapGenStructure 有自己的 rand，
+    // 与 Biome.decorate 的随机源互不干扰
+    gen::JavaRandom structure_rand_{seed_};
     layer::BiomeChain biome_chain_;
     std::mutex biome_mutex_;
     std::unique_ptr<NoiseGeneratorOctaves> min_limit_noise_;
