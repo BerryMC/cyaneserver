@@ -249,6 +249,11 @@ MapGenCaves 的全部参数与算法，**均与原版一致**：
 Rotation.values() 选朝向，50% 概率接 i = nextInt(8)+4 段 middle 纵向串联，
 最后接 bottom；`connected_pos()` 对应 `Template.calculateConnectedPos`。
 
+**沙漠神殿 / 丛林神庙 / 沼泽小屋已接入**：
+`gen_desert_pyramid.hpp`、`gen_jungle_temple.hpp`、`gen_swamp_hut.hpp`，
+逐个从 `ComponentScatteredFeaturePieces` 逐行转写。散落起始点按群系分派：
+沙漠(2/17)→神殿、丛林(21/22)→神庙、冰原/冷针叶林(12/30)→雪屋。
+
 **仍未实现**：endcity / mansion（pieces 是随机生长的房间图，比 igloo 复杂得多），
-以及 igloo 地下室的箱子战利品表。
+以及 igloo / 神殿 / 神庙的箱子战利品表内容。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

@@ -11,6 +11,8 @@
 #include "cyane/world/biome.hpp"
 #include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/gen_fossil.hpp"
+#include "cyane/world/gen_desert_pyramid.hpp"
+#include "cyane/world/gen_jungle_temple.hpp"
 #include "cyane/world/gen_scattered.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/gen_layer_chain.hpp"
@@ -102,17 +104,35 @@ public:
         // MapGenScatteredFeature：每 32×32 区块一个起始点，按群系决定结构类型
         if (dungeon_target != nullptr && gen::scattered_start(seed_, x, z)) {
             const auto& b = biome_at_block(x * 16 + 8, z * 16 + 8);
-            if (b.id == 12 || b.id == 30) {  // ice_flats / cold_taiga → 雪屋
-                std::int32_t ground = 64;
-                for (int y = 255; y >= 1; --y) {
-                    if (dungeon_target->get(x * 16 + 8, y, z * 16 + 8) != kStateAir) {
-                        ground = y + 1;
-                        break;
-                    }
+            std::int32_t ground = 64;
+            for (int y = 255; y >= 1; --y) {
+                if (dungeon_target->get(x * 16 + 8, y, z * 16 + 8) != kStateAir) {
+                    ground = y + 1;
+                    break;
                 }
-                (void)gen::generate_igloo(templates_, *dungeon_target, rand, x * 16, ground - 1,
-                                          z * 16);
-                ++igloo_success_;
+            }
+            // MapGenScatteredFeature.Start 按群系选组件
+            switch (b.id) {
+                case 12:  // ice_flats
+                case 30:  // cold_taiga
+                    (void)gen::generate_igloo(templates_, *dungeon_target, rand, x * 16,
+                                              ground - 1, z * 16);
+                    ++igloo_success_;
+                    break;
+                case 2:   // desert
+                case 17:  // desert_hills
+                    (void)gen::generate_desert_pyramid(*dungeon_target, rand, x * 16, ground - 4,
+                                                       z * 16);
+                    ++pyramid_success_;
+                    break;
+                case 21:  // jungle
+                case 22:  // jungle_hills
+                    (void)gen::generate_jungle_temple(*dungeon_target, rand, x * 16, ground - 4,
+                                                      z * 16);
+                    ++temple_success_;
+                    break;
+                default:
+                    break;
             }
         }
         generate_ores(x, z, chunk, rand);
@@ -125,6 +145,8 @@ public:
     void set_structure_dir(std::filesystem::path dir) { templates_.set_root(std::move(dir)); }
     [[nodiscard]] std::size_t dungeon_success() const noexcept { return dungeon_success_; }
     [[nodiscard]] std::size_t igloo_success() const noexcept { return igloo_success_; }
+    [[nodiscard]] std::size_t pyramid_success() const noexcept { return pyramid_success_; }
+    [[nodiscard]] std::size_t temple_success() const noexcept { return temple_success_; }
 
     // 单个方块坐标的群系（矿脉/装饰用）
     [[nodiscard]] const biome::BiomeInfo& biome_at_block(std::int32_t bx, std::int32_t bz) {
@@ -150,6 +172,8 @@ private:
     std::uint64_t seed_{0};
     std::size_t dungeon_success_{0};
     std::size_t igloo_success_{0};
+    std::size_t pyramid_success_{0};
+    std::size_t temple_success_{0};
     gen::TemplateStore templates_;
     layer::BiomeChain biome_chain_;
     std::mutex biome_mutex_;

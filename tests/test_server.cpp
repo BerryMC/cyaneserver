@@ -12,13 +12,24 @@
 #include "cyane/game/op_manager.hpp"
 #include "cyane/game/default_config.hpp"
 #include "cyane/game/server.hpp"
+#include <atomic>
+#include <format>
+#include <unistd.h>
 #include "test_framework.hpp"
 
 namespace {
 
 [[nodiscard]] cyane::Result<cyane::ServerConfig> fast_config() {
-    auto config = cyane::Config::parse(
-        "[network]\nport = 0\n[server]\ntick_rate = 200\nworker_threads = 2\n[log]\nfile = \"\"\n");
+    // 每次给一个全新的世界目录：测试不写仓库，也不会读上一次留下的天气状态
+    static std::atomic<int> counter{0};
+    const auto dir = std::filesystem::temp_directory_path() /
+                     std::format("cyane-test-{}-{}", ::getpid(), counter.fetch_add(1));
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    const auto text = std::format(
+        "[network]\nport = 0\n[server]\ntick_rate = 200\nworker_threads = 2\n"
+        "world_dir = \"{}\"\n[log]\nfile = \"\"\n", dir.string());
+    auto config = cyane::Config::parse(text);
     if (!config) {
         return std::unexpected{std::move(config.error())};
     }

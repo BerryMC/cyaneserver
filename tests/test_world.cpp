@@ -2777,22 +2777,26 @@ CYANE_TEST(igloos_appear_at_scattered_starts) {
     cyane::world::gen::ChunkGeneratorOverworld probe{kSeed};
 
     std::optional<std::pair<int, int>> target;
-    for (int cx = -40; cx < 40 && !target; ++cx) {
-        for (int cz = -40; cz < 40; ++cz) {
+    for (int cx = -160; cx < 160 && !target; ++cx) {
+        for (int cz = -160; cz < 160; ++cz) {
+            if (!cyane::world::gen::scattered_start(kSeed, cx, cz)) {
+                continue;
+            }
             const auto& b = probe.biome_at_block(cx * 16 + 8, cz * 16 + 8);
-            if ((b.id == 12 || b.id == 30) &&
-                cyane::world::gen::scattered_start(kSeed, cx, cz)) {
+            if (b.id == 12 || b.id == 30) {
                 target = std::pair<int, int>{cx, cz};
                 break;
             }
         }
     }
     CYANE_CHECK(target.has_value());
+    if (!target) {
+        return;
+    }
 
     cyane::world::gen::ChunkGeneratorOverworld gen{kSeed};
     gen.set_structure_dir("assets/minecraft/structures");
     auto chunk = gen.generate(target->first, target->second);
-    // populate 需要写目标（与 World 侧一致），这里直接把目标绑定到区块
     cyane::world::gen::BlockTarget sink{
         .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
             if (wy < 0 || wy >= cyane::world::kChunkSizeY) return cyane::world::kStateAir;
@@ -2871,4 +2875,45 @@ CYANE_TEST(component_replace_downwards_stops_at_solid) {
     CYANE_CHECK_EQ(target.get(0, 59, 0), cyane::world::kStateSandstone);
     CYANE_CHECK_EQ(target.get(0, 58, 0), cyane::world::kStateStone);
     CYANE_CHECK_EQ(target.get(0, 57, 0), cyane::world::kStateAir);
+}
+// 接入世界生成：沙漠群系的散落起始点应产生沙漠神殿
+CYANE_TEST(desert_pyramid_appears_at_scattered_starts) {
+    constexpr std::uint64_t kSeed = 20240601;
+    cyane::world::gen::ChunkGeneratorOverworld probe{kSeed};
+
+    // 先按纯数学筛出起始点（便宜），再只对这些点查群系（贵）
+    std::optional<std::pair<int, int>> target;
+    for (int cx = -160; cx < 160 && !target; ++cx) {
+        for (int cz = -160; cz < 160; ++cz) {
+            if (!cyane::world::gen::scattered_start(kSeed, cx, cz)) {
+                continue;
+            }
+            const auto& b = probe.biome_at_block(cx * 16 + 8, cz * 16 + 8);
+            if (b.id == 2 || b.id == 17) {
+                target = std::pair<int, int>{cx, cz};
+                break;
+            }
+        }
+    }
+    CYANE_CHECK(target.has_value());
+    if (!target) {
+        return;
+    }
+
+    cyane::world::gen::ChunkGeneratorOverworld gen{kSeed};
+    auto chunk = gen.generate(target->first, target->second);
+    cyane::world::gen::BlockTarget sink{
+        .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
+            if (wy < 0 || wy >= cyane::world::kChunkSizeY) return cyane::world::kStateAir;
+            const int lx = wx - chunk.pos().world_x();
+            const int lz = wz - chunk.pos().world_z();
+            if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return cyane::world::kStateAir;
+            return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                  static_cast<std::size_t>(lz));
+        },
+        .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t st) {
+            chunk.set_block_state(wx, wy, wz, st);
+        }};
+    gen.populate(target->first, target->second, chunk, &sink);
+    CYANE_CHECK_EQ(gen.pyramid_success(), std::size_t{1});
 }
