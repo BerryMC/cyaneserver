@@ -23,6 +23,7 @@
 #include "cyane/world/gen_layer_island.hpp"
 #include "cyane/world/gen_layer_zoom.hpp"
 #include "cyane/world/gen_desert_well.hpp"
+#include "cyane/world/structure_component.hpp"
 #include "cyane/world/structure_template.hpp"
 #include "cyane/world/gen_fossil.hpp"
 #include "cyane/world/gen_scattered.hpp"
@@ -2806,4 +2807,68 @@ CYANE_TEST(igloos_appear_at_scattered_starts) {
         }};
     gen.populate(target->first, target->second, chunk, &sink);
     CYANE_CHECK_EQ(gen.igloo_success(), std::size_t{1});
+}
+
+// StructureComponent 的填充语义：六面 boundary、内部 inside、包围盒内才写
+CYANE_TEST(component_fill_with_blocks_semantics) {
+    using cyane::world::comp::ComponentBase;
+    using cyane::world::comp::fill_with_blocks;
+    using cyane::world::comp::set_block;
+
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    cyane::world::gen::BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    ComponentBase base{.origin_x = 100,
+                       .origin_y = 60,
+                       .origin_z = 200,
+                       .box = cyane::world::structure::StructureBoundingBox{100, 60, 200, 104, 64, 204}};
+
+    fill_with_blocks(target, base, 0, 0, 0, 2, 2, 2, cyane::world::kStateSandstone,
+                     cyane::world::kStateAir);
+    CYANE_CHECK_EQ(target.get(100, 60, 200), cyane::world::kStateSandstone);
+    CYANE_CHECK_EQ(target.get(101, 61, 201), cyane::world::kStateAir);
+
+    blocks.clear();
+    const ComponentBase small{.origin_x = 100,
+                              .origin_y = 60,
+                              .origin_z = 200,
+                              .box = cyane::world::structure::StructureBoundingBox{100, 60, 200, 100, 60, 200}};
+    set_block(target, small, cyane::world::kStateStone, 5, 0, 0);
+    CYANE_CHECK(blocks.empty());
+    set_block(target, small, cyane::world::kStateStone, 0, 0, 0);
+    CYANE_CHECK_EQ(blocks.size(), std::size_t{1});
+}
+
+// replaceAirAndLiquidDownwards：向下填到固体为止，遇水继续填
+CYANE_TEST(component_replace_downwards_stops_at_solid) {
+    using cyane::world::comp::ComponentBase;
+    using cyane::world::comp::replace_air_and_liquid_downwards;
+
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    cyane::world::gen::BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    blocks[{0, 61, 0}] = cyane::world::kStateWater;
+    blocks[{0, 58, 0}] = cyane::world::kStateStone;
+
+    ComponentBase base{.origin_x = 0,
+                       .origin_y = 0,
+                       .origin_z = 0,
+                       .box = cyane::world::structure::StructureBoundingBox{-8, 0, -8, 8, 255, 8}};
+    replace_air_and_liquid_downwards(target, base, cyane::world::kStateSandstone, 0, 62, 0);
+
+    CYANE_CHECK_EQ(target.get(0, 62, 0), cyane::world::kStateSandstone);
+    CYANE_CHECK_EQ(target.get(0, 61, 0), cyane::world::kStateSandstone);
+    CYANE_CHECK_EQ(target.get(0, 59, 0), cyane::world::kStateSandstone);
+    CYANE_CHECK_EQ(target.get(0, 58, 0), cyane::world::kStateStone);
+    CYANE_CHECK_EQ(target.get(0, 57, 0), cyane::world::kStateAir);
 }
