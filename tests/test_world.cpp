@@ -24,6 +24,7 @@
 #include "cyane/world/gen_layer_zoom.hpp"
 #include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/structure_template.hpp"
+#include "cyane/world/template_place.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/structure_seed.hpp"
 #include "cyane/world/chunk_generator.hpp"
@@ -2589,4 +2590,66 @@ CYANE_TEST(template_block_state_mapping_matches_vanilla) {
     // 未知方块 -> 空气
     CYANE_CHECK_EQ(resolve_state("minecraft:not_a_block", make_compound({})),
                    cyane::world::kStateAir);
+}
+
+// Template.transformedBlockPos：先镜像再旋转（原版 util.Mirror / Rotation）
+CYANE_TEST(template_transform_pos_matches_vanilla) {
+    using cyane::world::tpl::Mirror;
+    using cyane::world::tpl::Rotation;
+    using cyane::world::tpl::transform_pos;
+
+    const auto go = [](std::int32_t x, std::int32_t z, Mirror m, Rotation r) {
+        std::int32_t px = x, py = 0, pz = z;
+        transform_pos(px, py, pz, m, r);
+        return std::array<std::int32_t, 2>{px, pz};
+    };
+
+    const auto same = [](std::array<std::int32_t, 2> a, std::int32_t bx, std::int32_t bz) {
+        return a[0] == bx && a[1] == bz;
+    };
+    CYANE_CHECK(same(go(2, 3, Mirror::none, Rotation::none), 2, 3));
+    // 顺时针 90：(x,z) -> (-z, x)
+    CYANE_CHECK(same(go(2, 3, Mirror::none, Rotation::clockwise_90), -3, 2));
+    // 逆时针 90：(x,z) -> (z, -x)
+    CYANE_CHECK(same(go(2, 3, Mirror::none, Rotation::counterclockwise_90), 3, -2));
+    // 180：(x,z) -> (-x, -z)
+    CYANE_CHECK(same(go(2, 3, Mirror::none, Rotation::clockwise_180), -2, -3));
+    // LEFT_RIGHT 镜像 z
+    CYANE_CHECK(same(go(2, 3, Mirror::left_right, Rotation::none), 2, -3));
+}
+
+// 模板放置：方块落在原点 + 变换后的坐标，structure_block 被跳过
+CYANE_TEST(template_place_writes_blocks_at_origin) {
+    using cyane::world::tpl::place;
+    using cyane::world::tpl::PlacementSettings;
+    using cyane::world::tpl::Rotation;
+    using cyane::world::tpl::StructureTemplate;
+    using cyane::world::tpl::TemplateBlock;
+
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    cyane::world::gen::BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    StructureTemplate tpl;
+    tpl.size_x = 3;
+    tpl.size_y = 1;
+    tpl.size_z = 3;
+    tpl.blocks.push_back(TemplateBlock{0, 0, 0, cyane::world::kStateStone});
+    tpl.blocks.push_back(TemplateBlock{1, 0, 0, cyane::world::kStateCobblestone});
+    tpl.blocks.push_back(TemplateBlock{2, 0, 0, static_cast<std::uint16_t>(255 << 4)});
+
+    const auto placed = place(tpl, target, 10, 64, 20, PlacementSettings{});
+    CYANE_CHECK_EQ(placed, std::size_t{2});
+    CYANE_CHECK_EQ(target.get(10, 64, 20), cyane::world::kStateStone);
+    CYANE_CHECK_EQ(target.get(11, 64, 20), cyane::world::kStateCobblestone);
+    CYANE_CHECK_EQ(blocks.size(), std::size_t{2});
+
+    // 顺时针 90：(x,z)=(1,0) -> (0,1)
+    blocks.clear();
+    (void)place(tpl, target, 10, 64, 20, PlacementSettings{.rotation = Rotation::clockwise_90});
+    CYANE_CHECK_EQ(target.get(10, 64, 21), cyane::world::kStateCobblestone);
 }

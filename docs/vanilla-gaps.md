@@ -229,7 +229,15 @@ MapGenCaves 的全部参数与算法，**均与原版一致**：
   · 无法识别的组合退回 meta 0
 - 名字/id 表由 `tools/extract_block_states.py` 从源码生成（254 个方块）
 
-**仍未实现**：模板的放置（`Template.addBlocksToWorld` 的旋转/镜像、
-`TemplateStructurePiece` 的锚点与包围盒），以及 endcity/fossils/igloo/mansion
-各自的 `MapGenStructure` 子类。
+**模板放置已实现**（`template_place.hpp`）：
+- `transform_pos()` 逐行对应 `Template.transformedBlockPos`：先镜像后旋转
+  （LEFT_RIGHT 翻 z、FRONT_BACK 翻 x；CW90=(−z,x)、CCW90=(z,−x)、180=(−x,−z)）
+- `transformed_size()`：90/270 度交换 X/Z
+- `transform_state()`：楼梯按 facing 旋转/镜像并保留上/下半位；
+  带 axis 的柱体按旋转交换 X/Z 轴；其余方块 meta 不变
+- `place()`：原点 + 变换后坐标写入目标，跳过 structure_block 与空气
+
+**仍未实现**：`TemplateStructurePiece` 的锚点/包围盒，以及
+endcity/fossils/igloo/mansion 各自的 `MapGenStructure` 子类
+（放置函数已就绪，缺的是"何时在哪个区块生成哪个模板"的判定）。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。
