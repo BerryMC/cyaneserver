@@ -2,7 +2,10 @@
 
 #include <cstdint>
 
+#include <array>
+
 #include "cyane/world/blocks.hpp"
+#include "cyane/world/noise.hpp"
 #include "cyane/world/gen_target.hpp"
 #include "cyane/world/structure_template.hpp"
 
@@ -17,6 +20,8 @@ struct PlacementSettings {
     Mirror mirror{Mirror::none};
     Rotation rotation{Rotation::none};
     bool ignore_structure_block{true};
+    // BlockRotationProcessor：0..1，< 1 时按概率丢弃方块（原版 fossil 用 0.9 / 0.1）
+    float integrity{1.0f};
 };
 
 // Template.transformedBlockPos：先镜像再旋转，结果可能为负，调用方加原点
@@ -52,6 +57,28 @@ constexpr void transform_pos(std::int32_t& x, std::int32_t& y, std::int32_t& z,
             x = i;
             z = k;
             break;
+    }
+}
+
+// Template.getZeroPositionWithTransform：把模板原点对齐到 (pos, mirror, rotation)。
+// 尺寸先各减 1，再按镜像/旋转补偏移（原版逐分支照抄）。
+[[nodiscard]] constexpr std::array<std::int32_t, 3> zero_position_with_transform(
+    std::int32_t x, std::int32_t y, std::int32_t z, Mirror mirror, Rotation rotation,
+    std::int32_t size_x, std::int32_t size_z) noexcept {
+    const auto sx = size_x - 1;
+    const auto sz = size_z - 1;
+    const auto i = mirror == Mirror::front_back ? sx : 0;
+    const auto j = mirror == Mirror::left_right ? sz : 0;
+    switch (rotation) {
+        case Rotation::counterclockwise_90:
+            return {x + j, y, z + (sx - i)};
+        case Rotation::clockwise_90:
+            return {x + (sz - j), y, z + i};
+        case Rotation::clockwise_180:
+            return {x + (sx - i), y, z + (sz - j)};
+        case Rotation::none:
+        default:
+            return {x + i, y, z + j};
     }
 }
 
@@ -198,7 +225,8 @@ namespace detail {
 // 返回写入的方块数（忽略 structure_block 与越界）。
 inline std::size_t place(const StructureTemplate& tpl, gen::BlockTarget& target,
                          std::int32_t origin_x, std::int32_t origin_y, std::int32_t origin_z,
-                         const PlacementSettings& settings) {
+                         const PlacementSettings& settings,
+                         gen::JavaRandom* rand = nullptr) {
     std::size_t placed = 0;
     for (const auto& block : tpl.blocks) {
         auto x = block.x;
@@ -212,6 +240,11 @@ inline std::size_t place(const StructureTemplate& tpl, gen::BlockTarget& target,
             continue;
         }
         if (block.state == kStateAir) {
+            continue;
+        }
+        // BlockRotationProcessor.processBlock：chance < 1 且 nextFloat() > chance 时跳过
+        if (settings.integrity < 1.0f && rand != nullptr &&
+            rand->next_float() > settings.integrity) {
             continue;
         }
         const auto state = transform_state(block.state, settings.mirror, settings.rotation);

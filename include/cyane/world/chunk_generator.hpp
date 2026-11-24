@@ -10,6 +10,7 @@
 
 #include "cyane/world/biome.hpp"
 #include "cyane/world/gen_desert_well.hpp"
+#include "cyane/world/gen_fossil.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/gen_layer_chain.hpp"
 #include "cyane/world/blocks.hpp"
@@ -102,6 +103,9 @@ public:
     }
 
     [[nodiscard]] std::uint64_t seed() const noexcept { return seed_; }
+
+    // 结构模板目录（首次需要化石时才读磁盘）
+    void set_structure_dir(std::filesystem::path dir) { templates_.set_root(std::move(dir)); }
     [[nodiscard]] std::size_t dungeon_success() const noexcept { return dungeon_success_; }
 
     // 单个方块坐标的群系（矿脉/装饰用）
@@ -127,6 +131,7 @@ private:
     static constexpr int kDungeonChance = 8;  // settings.dungeonChance
     std::uint64_t seed_{0};
     std::size_t dungeon_success_{0};
+    gen::TemplateStore templates_;
     layer::BiomeChain biome_chain_;
     std::mutex biome_mutex_;
     std::unique_ptr<NoiseGeneratorOctaves> min_limit_noise_;
@@ -703,6 +708,42 @@ private:
                         (void)gen::generate_desert_well(target, x * 16 + sx, sy, z * 16 + sz);
                     }
                 }
+            }
+        }
+
+        // BiomeDesert / BiomeSwamp.decorate：1/64 生成化石（模板驱动）
+        if (b.id == 2 || b.id == 17 || b.id == 6 || b.id == 134) {
+            if (rand.next_int(64) == 0) {
+                const auto height_at = [&chunk](std::int32_t wx, std::int32_t wz) {
+                    const int lx = wx - chunk.pos().world_x();
+                    const int lz = wz - chunk.pos().world_z();
+                    if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) {
+                        return std::int32_t{64};
+                    }
+                    for (int y = 255; y >= 1; --y) {
+                        if (chunk.block_at(static_cast<std::size_t>(lx), y,
+                                           static_cast<std::size_t>(lz)) != kStateAir) {
+                            return static_cast<std::int32_t>(y);
+                        }
+                    }
+                    return std::int32_t{0};
+                };
+                gen::BlockTarget target{
+                    .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz)
+                        -> std::uint16_t {
+                        if (wy < 0 || wy >= kChunkSizeY) return kStateAir;
+                        const int lx = wx - chunk.pos().world_x();
+                        const int lz = wz - chunk.pos().world_z();
+                        if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return kStateAir;
+                        return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                              static_cast<std::size_t>(lz));
+                    },
+                    .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz,
+                                    std::uint16_t state) {
+                        chunk.set_block_state(wx, wy, wz, state);
+                    }};
+                (void)gen::generate_fossil(templates_, target, seed_, x, z, x * 16, z * 16,
+                                           height_at);
             }
         }
     }

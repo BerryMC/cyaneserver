@@ -237,7 +237,12 @@ MapGenCaves 的全部参数与算法，**均与原版一致**：
   带 axis 的柱体按旋转交换 X/Z 轴；其余方块 meta 不变
 - `place()`：原点 + 变换后坐标写入目标，跳过 structure_block 与空气
 
-**仍未实现**：`TemplateStructurePiece` 的锚点/包围盒，以及
-endcity/fossils/igloo/mansion 各自的 `MapGenStructure` 子类
-（放置函数已就绪，缺的是"何时在哪个区块生成哪个模板"的判定）。
+**化石已完全接入**（`gen_fossil.hpp`）：`WorldGenFossils.generate` 逐行对照——
+区块种子随机源 `getRandomWithSeed(987234911)`、8 组脊柱/头骨模板、
+骨架 integrity 0.9 + 矿石覆盖 0.1、`getZeroPositionWithTransform` 对齐、
+埋深 `max(top-15-rand(10), 10)`；沙漠(2/17)与沼泽(6/134) 按 1/64 触发
+（接在 `generate_decorations` 里）。实测 24×24 沙漠区块中能出现骨架。
+
+**仍未实现**：endcity / igloo / mansion 的 `MapGenStructure` 子类
+（它们的 pieces 是链式生长的，比化石复杂得多）。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -80,8 +81,11 @@ public:
     }
 
     // 设置世界生成器（Server 启动时注入，替换超平坦 baseline）
-    void set_generator(std::uint64_t seed) {
+    void set_generator(std::uint64_t seed, std::filesystem::path structure_dir = {}) {
         generator_ = std::make_unique<gen::ChunkGeneratorOverworld>(seed);
+        if (!structure_dir.empty()) {
+            generator_->set_structure_dir(std::move(structure_dir));
+        }
     }
 
     // 世界存档：整体替换区块内容（explicit 语义：缺失 section = 空气）。

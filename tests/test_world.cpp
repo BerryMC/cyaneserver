@@ -24,6 +24,7 @@
 #include "cyane/world/gen_layer_zoom.hpp"
 #include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/structure_template.hpp"
+#include "cyane/world/gen_fossil.hpp"
 #include "cyane/world/template_place.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/structure_seed.hpp"
@@ -2652,4 +2653,71 @@ CYANE_TEST(template_place_writes_blocks_at_origin) {
     blocks.clear();
     (void)place(tpl, target, 10, 64, 20, PlacementSettings{.rotation = Rotation::clockwise_90});
     CYANE_CHECK_EQ(target.get(10, 64, 21), cyane::world::kStateCobblestone);
+}
+
+// 化石：模板驱动的结构生成（WorldGenFossils）
+CYANE_TEST(fossil_generates_from_templates) {
+    using cyane::world::gen::TemplateStore;
+    using cyane::world::gen::BlockTarget;
+
+    TemplateStore store;
+    store.set_root("assets/minecraft/structures");
+
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    const auto height_at = [](std::int32_t, std::int32_t) { return std::int32_t{64}; };
+
+    const bool ok = cyane::world::gen::generate_fossil(store, target, /*world_seed=*/4242,
+                                                       /*chunk=*/3, -5, /*origin=*/3 * 16,
+                                                       -5 * 16, height_at);
+    CYANE_CHECK(ok);
+    CYANE_CHECK(!blocks.empty());
+    // 化石埋在地下：y 应在 10 到地表之间
+    for (const auto& [pos, state] : blocks) {
+        CYANE_CHECK(pos[1] >= 9);
+        CYANE_CHECK(pos[1] <= 66);
+        CYANE_CHECK(state != cyane::world::kStateAir);
+    }
+    // 同一 (seed, chunk) 结果必须一致
+    std::map<std::array<int, 3>, std::uint16_t> again;
+    BlockTarget target2{
+        .get = [&again](int x, int y, int z) -> std::uint16_t {
+            const auto it = again.find({x, y, z});
+            return it == again.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&again](int x, int y, int z, std::uint16_t s) { again[{x, y, z}] = s; }};
+    (void)cyane::world::gen::generate_fossil(store, target2, 4242, 3, -5, 3 * 16, -5 * 16,
+                                             height_at);
+    CYANE_CHECK(again.size() == blocks.size());
+}
+
+// 化石接入世界生成：沙漠区块里应能出现化石（骨块）
+CYANE_TEST(fossils_appear_in_desert_chunks) {
+    cyane::world::gen::ChunkGeneratorOverworld gen{20240601};
+    gen.set_structure_dir("assets/minecraft/structures");
+    // 骨块 id 216；在沙漠里扫若干区块找骨块
+    bool found = false;
+    for (int cx = 0; cx < 24 && !found; ++cx) {
+        for (int cz = 0; cz < 24 && !found; ++cz) {
+            auto chunk = gen.generate(cx, cz);
+            gen.populate(cx, cz, chunk);
+            for (std::size_t x = 0; x < 16 && !found; ++x) {
+                for (std::size_t z = 0; z < 16 && !found; ++z) {
+                    for (int y = 9; y < 70; ++y) {
+                        if ((chunk.block_at(x, y, z) >> 4) == 216) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CYANE_CHECK(found);
 }

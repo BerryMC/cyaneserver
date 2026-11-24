@@ -346,7 +346,8 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         // 生物 AI 的随机源跟随世界种子（原版走 world.rand）
         net::set_ai_rng_seed(static_cast<std::uint64_t>(actual_seed));
         // 注入世界生成器（使用 level.dat 的 RandomSeed）
-        server->world_->set_generator(static_cast<std::uint64_t>(actual_seed));
+        server->world_->set_generator(static_cast<std::uint64_t>(actual_seed),
+                                      server->config_.structure_dir);
         log::info("world generator initialized with seed {}", actual_seed);
     }
 
