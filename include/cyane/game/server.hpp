@@ -48,7 +48,12 @@ struct ServerConfig {
     std::string log_file{"logs/latest.log"};
     std::string game_mode{"creative"};
     std::string op_file{"config/ops.json"};
-    std::string recipe_file{"config/recipes.toml"};
+    // 原版配方目录（assets/minecraft/recipes 下的 JSON）
+    std::string recipe_dir{"assets/minecraft/recipes"};
+    // 结构模板目录（assets/minecraft/structures 下的 NBT）
+    std::string structure_dir{"assets/minecraft/structures"};
+    // 熔炼/燃料表（原版硬编码，待抽取为生成表）
+    std::string furnace_file{"config/furnace.toml"};
     std::string player_data_dir{"world/playerdata"};  // 原版布局：<world>/playerdata/<uuid>.dat
     int autosave_interval{300};  // 秒；0 = 关闭
     std::string seed{""};  // 种子：支持数字或文本；留空首启时随机，已存在则以 level.dat 为准

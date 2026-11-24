@@ -1,0 +1,10 @@
+#pragma once
+
+#include <string_view>
+
+// 由 CMake 在配置期从 config/furnace.toml 嵌入。
+namespace cyane {
+
+inline constexpr std::string_view kDefaultFurnaceToml = R"TOML(@CYANE_DEFAULT_RECIPES@)TOML";
+
+}  // namespace cyane

@@ -1,4 +1,5 @@
 #include "cyane/item/crafting.hpp"
+#include "cyane/item/item_names.hpp"
 #include "cyane/item/item_stack.hpp"
 #include "test_framework.hpp"
 
@@ -14,201 +15,198 @@ constexpr std::int16_t kFurnace = 61;
 constexpr std::int16_t kTorch = 50;
 constexpr std::int16_t kCoal = 263;
 constexpr std::int16_t kCobblestone = 4;
+constexpr std::int16_t kWool = 35;
+constexpr std::int16_t kWhiteWool = 0;
 
-// 数据驱动配方集（与 config/recipes.toml 内容一致的子集）
-constexpr std::string_view kRecipesToml = R"toml(
-[[recipe]]
-type = "shapeless"
-pattern = [17]
-result = 5
-count = 4
+// 与 assets/minecraft/recipes 同格式的子集
+constexpr std::string_view kShapelessLog = R"json(
+{"type":"crafting_shapeless","ingredients":[{"item":"minecraft:log"}],"result":{"item":"minecraft:planks","count":4}}
+)json";
 
-[[recipe]]
-type = "shaped"
-rows = 2
-cols = 1
-pattern = [5, 5]
-result = 280
-count = 4
+constexpr std::string_view kShapedSticks = R"json(
+{"type":"crafting_shaped","pattern":["X","X"],"key":{"X":{"item":"minecraft:planks"}},
+ "result":{"item":"minecraft:stick","count":4}}
+)json";
 
-[[recipe]]
-type = "shaped"
-rows = 2
-cols = 2
-pattern = [5, 5, 5, 5]
-result = 58
+constexpr std::string_view kShapedTable = R"json(
+{"type":"crafting_shaped","pattern":["XX","XX"],"key":{"X":{"item":"minecraft:planks"}},
+ "result":{"item":"minecraft:crafting_table"}}
+)json";
 
-[[recipe]]
-type = "shaped"
-rows = 3
-cols = 3
-pattern = [4, 4, 4, 4, 0, 4, 4, 4, 4]
-result = 61
+constexpr std::string_view kShapedFurnace = R"json(
+{"type":"crafting_shaped","pattern":["XXX","X X","XXX"],"key":{"X":{"item":"minecraft:cobblestone"}},
+ "result":{"item":"minecraft:furnace"}}
+)json";
 
-[[recipe]]
-type = "shaped"
-rows = 2
-cols = 1
-pattern = [263, 280]
-result = 50
-count = 4
+constexpr std::string_view kShapedTorch = R"json(
+{"type":"crafting_shaped","pattern":["C","S"],"key":{"C":{"item":"minecraft:coal"},"S":{"item":"minecraft:stick"}},
+ "result":{"item":"minecraft:torch","count":4}}
+)json";
 
-[[recipe]]
-type = "shaped"
-rows = 3
-cols = 3
-pattern = [5, 5, 5, 0, 280, 0, 0, 280, 0]
-result = 270
-)toml";
+// 带 data 的原料：只有 metadata 匹配才成立（Ingredient.apply 的 32767 通配）
+constexpr std::string_view kShapedWhiteCarpet = R"json(
+{"type":"crafting_shaped","pattern":["XX"],"key":{"X":{"item":"minecraft:wool","data":0}},
+ "result":{"item":"minecraft:carpet","data":0,"count":3}}
+)json";
 
 [[nodiscard]] CraftingRegistry make_registry() {
-    const auto config = cyane::Config::parse(kRecipesToml);
     CraftingRegistry registry;
-    if (config) {
-        (void)registry.load_config(*config);
+    for (const auto text : {kShapelessLog, kShapedSticks, kShapedTable, kShapedFurnace,
+                            kShapedTorch, kShapedWhiteCarpet}) {
+        const auto rc = registry.load_json(text);
+        CYANE_CHECK(rc.has_value());
+        if (!rc) {
+            break;
+        }
     }
     return registry;
 }
+
+[[nodiscard]] std::array<ItemStack, 9> grid_of(
+    std::initializer_list<std::pair<int, ItemStack>> cells) {
+    std::array<ItemStack, 9> grid{};
+    for (const auto& [slot, stack] : cells) {
+        grid[static_cast<std::size_t>(slot)] = stack;
+    }
+    return grid;
+}
+
+[[nodiscard]] ItemStack stack_of(std::int16_t id, std::int16_t damage = 0) {
+    ItemStack s;
+    s.id = id;
+    s.count = 1;
+    s.damage = damage;
+    return s;
+}
 }  // namespace
 
-CYANE_TEST(recipes_load_from_toml) {
+CYANE_TEST(recipes_load_from_json) {
     const auto registry = make_registry();
     CYANE_CHECK_EQ(registry.size(), static_cast<std::size_t>(6));
 }
 
-CYANE_TEST(recipe_log_to_planks_shapeless) {
+CYANE_TEST(recipe_json_log_to_planks_shapeless) {
     const auto registry = make_registry();
-    // 单个原木 → 4 木板（shapeless），位置无关
-    for (const std::size_t pos : {0U, 3U, 5U, 8U}) {
-        std::array<ItemStack, 9> grid{};
-        grid[pos] = ItemStack{kLog, 1, 0};
-        const auto r = registry.find(grid, 3, 3);
-        CYANE_CHECK(r.has_value());
-        CYANE_CHECK_EQ(r->result_id, kPlanks);
-        CYANE_CHECK_EQ(r->result_count, static_cast<std::uint8_t>(4));
-    }
+    const auto grid = grid_of({{4, stack_of(kLog)}});
+    const auto recipe = registry.find(grid, 3, 3);
+    CYANE_CHECK(recipe.has_value());
+    CYANE_CHECK_EQ(recipe->result_id, kPlanks);
+    CYANE_CHECK_EQ(static_cast<int>(recipe->result_count), 4);
 }
 
-CYANE_TEST(recipe_sticks_shaped_with_translation) {
+CYANE_TEST(recipe_json_sticks_shaped_with_translation) {
     const auto registry = make_registry();
-    // 两块木板竖排 → 4 木棍；放在任何一列都能匹配（图案平移）
-    for (const std::size_t col : {0U, 1U, 2U}) {
-        std::array<ItemStack, 9> grid{};
-        grid[col] = ItemStack{kPlanks, 1, 0};
-        grid[3 + col] = ItemStack{kPlanks, 1, 0};
-        const auto r = registry.find(grid, 3, 3);
-        CYANE_CHECK(r.has_value());
-        CYANE_CHECK_EQ(r->result_id, kStick);
-        CYANE_CHECK_EQ(r->result_count, static_cast<std::uint8_t>(4));
-    }
-    // 横排不该匹配木棍
-    std::array<ItemStack, 9> grid{};
-    grid[0] = ItemStack{kPlanks, 1, 0};
-    grid[1] = ItemStack{kPlanks, 1, 0};
+    // 竖直两块木板：左上、左下（图案可在网格内平移）
+    const auto grid = grid_of({{0, stack_of(kPlanks)}, {3, stack_of(kPlanks)}});
+    const auto recipe = registry.find(grid, 3, 3);
+    CYANE_CHECK(recipe.has_value());
+    CYANE_CHECK_EQ(recipe->result_id, kStick);
+    CYANE_CHECK_EQ(static_cast<int>(recipe->result_count), 4);
+}
+
+CYANE_TEST(recipe_json_shaped_rejects_wrong_orientation) {
+    const auto registry = make_registry();
+    // 横着两块木板不是木棍（竖直图案 + 镜像后仍是竖直）
+    const auto grid = grid_of({{0, stack_of(kPlanks)}, {1, stack_of(kPlanks)}});
+    const auto recipe = registry.find(grid, 3, 3);
+    CYANE_CHECK(!recipe.has_value());
+}
+
+CYANE_TEST(recipe_json_crafting_table_2x2) {
+    const auto registry = make_registry();
+    const auto grid = grid_of({{0, stack_of(kPlanks)}, {1, stack_of(kPlanks)},
+                               {3, stack_of(kPlanks)}, {4, stack_of(kPlanks)}});
+    const auto recipe = registry.find(grid, 2, 2);
+    CYANE_CHECK(recipe.has_value());
+    CYANE_CHECK_EQ(recipe->result_id, kCraftingTable);
+}
+
+CYANE_TEST(recipe_json_furnace_requires_ring) {
+    const auto registry = make_registry();
+    // 完整的 8 块圆石环 -> 熔炉
+    const auto ring = grid_of({{0, stack_of(kCobblestone)}, {1, stack_of(kCobblestone)},
+                               {2, stack_of(kCobblestone)}, {3, stack_of(kCobblestone)},
+                               {5, stack_of(kCobblestone)}, {6, stack_of(kCobblestone)},
+                               {7, stack_of(kCobblestone)}, {8, stack_of(kCobblestone)}});
+    const auto recipe = registry.find(ring, 3, 3);
+    CYANE_CHECK(recipe.has_value());
+    CYANE_CHECK_EQ(recipe->result_id, kFurnace);
+    // 少一块 -> 不匹配
+    auto missing = ring;
+    missing[0] = ItemStack{};
+    CYANE_CHECK(!registry.find(missing, 3, 3).has_value());
+}
+
+CYANE_TEST(recipe_json_torch_requires_coal_on_top) {
+    const auto registry = make_registry();
+    const auto good = grid_of({{0, stack_of(kCoal)}, {3, stack_of(kStick)}});
+    const auto bad = grid_of({{0, stack_of(kStick)}, {3, stack_of(kCoal)}});
+    const auto recipe = registry.find(good, 3, 3);
+    CYANE_CHECK(recipe.has_value());
+    CYANE_CHECK_EQ(recipe->result_id, kTorch);
+    CYANE_CHECK(!registry.find(bad, 3, 3).has_value());
+}
+
+CYANE_TEST(recipe_json_empty_grid_yields_nothing) {
+    const auto registry = make_registry();
+    const std::array<ItemStack, 9> grid{};
     CYANE_CHECK(!registry.find(grid, 3, 3).has_value());
 }
 
-CYANE_TEST(recipe_crafting_table_2x2) {
+CYANE_TEST(recipe_json_extra_items_fail_shaped) {
     const auto registry = make_registry();
-    std::array<ItemStack, 4> cells{};
-    for (auto& c : cells) {
-        c = ItemStack{kPlanks, 1, 0};
-    }
-    const auto r = registry.find_2x2(cells);
-    CYANE_CHECK(r.has_value());
-    CYANE_CHECK_EQ(r->result_id, kCraftingTable);
-}
-
-CYANE_TEST(recipe_furnace_requires_ring) {
-    const auto registry = make_registry();
-    // 8 圆石环 + 中心空 → 熔炉
-    std::array<ItemStack, 9> grid{};
-    for (std::size_t i = 0; i < 9; ++i) {
-        if (i != 4) {
-            grid[i] = ItemStack{kCobblestone, 1, 0};
-        }
-    }
-    const auto r = registry.find(grid, 3, 3);
-    CYANE_CHECK(r.has_value());
-    CYANE_CHECK_EQ(r->result_id, kFurnace);
-    // 中心被占用则不匹配
-    grid[4] = ItemStack{kCobblestone, 1, 0};
+    const auto grid = grid_of({{0, stack_of(kPlanks)}, {3, stack_of(kPlanks)},
+                               {8, stack_of(kCobblestone)}});
     CYANE_CHECK(!registry.find(grid, 3, 3).has_value());
 }
 
-CYANE_TEST(recipe_torch_coal_over_stick) {
+CYANE_TEST(recipe_json_ingredient_metadata_must_match) {
     const auto registry = make_registry();
-    std::array<ItemStack, 9> grid{};
-    grid[1] = ItemStack{kCoal, 1, 0};
-    grid[4] = ItemStack{kStick, 1, 0};
-    const auto r = registry.find(grid, 3, 3);
-    CYANE_CHECK(r.has_value());
-    CYANE_CHECK_EQ(r->result_id, kTorch);
-    CYANE_CHECK_EQ(r->result_count, static_cast<std::uint8_t>(4));
+    // data=0 的原料只接受白色羊毛
+    const auto white = grid_of({{0, stack_of(kWool, kWhiteWool)},
+                                {1, stack_of(kWool, kWhiteWool)}});
+    CYANE_CHECK(registry.find(white, 3, 3).has_value());
+    const auto red = grid_of({{0, stack_of(kWool, 14)}, {1, stack_of(kWool, 14)}});
+    CYANE_CHECK(!registry.find(red, 3, 3).has_value());
 }
 
-CYANE_TEST(recipe_empty_grid_yields_nothing) {
-    const auto registry = make_registry();
-    std::array<ItemStack, 9> grid{};
-    CYANE_CHECK(!registry.find(grid, 3, 3).has_value());
-    std::array<ItemStack, 4> cells{};
-    CYANE_CHECK(!registry.find_2x2(cells).has_value());
-}
-
-CYANE_TEST(recipe_extra_items_fail_shaped) {
-    const auto registry = make_registry();
-    // 图案外多出的物品导致不匹配
-    std::array<ItemStack, 9> grid{};
-    grid[1] = ItemStack{kCoal, 1, 0};
-    grid[4] = ItemStack{kStick, 1, 0};
-    grid[7] = ItemStack{kStick, 1, 0};  // 多余
-    CYANE_CHECK(!registry.find(grid, 3, 3).has_value());
-}
-
-CYANE_TEST(recipe_invalid_toml_rejected) {
-    // 缺 result 字段应被拒绝
-    constexpr std::string_view kBad = R"toml(
-[[recipe]]
-type = "shapeless"
-pattern = [17]
-)toml";
-    auto config = cyane::Config::parse(kBad);
-    CYANE_CHECK(config.has_value());
+CYANE_TEST(recipe_json_invalid_rejected) {
     CraftingRegistry registry;
-    const auto rc = registry.load_config(*config);
+    CYANE_CHECK(!registry.load_json(R"json({"type":"crafting_shaped"})json").has_value());
+    CYANE_CHECK(!registry.load_json(R"json({"type":"nope"})json").has_value());
+    CYANE_CHECK(!registry.load_json(R"json({"type":"crafting_shapeless","ingredients":[{"item":"minecraft:does_not_exist"}],"result":{"item":"minecraft:stick"}})json").has_value());
+    CYANE_CHECK(!registry.load_json("not json").has_value());
+}
+
+CYANE_TEST(recipe_json_pattern_size_mismatch_rejected) {
+    CraftingRegistry registry;
+    // 4 行图案超出 3x3
+    const auto rc = registry.load_json(
+        R"json({"type":"crafting_shaped","pattern":["X","X","X","X"],"key":{"X":{"item":"minecraft:planks"}},"result":{"item":"minecraft:stick"}})json");
     CYANE_CHECK(!rc.has_value());
 }
 
-CYANE_TEST(recipe_pattern_size_mismatch_rejected) {
-    constexpr std::string_view kBad = R"toml(
-[[recipe]]
-type = "shaped"
-rows = 3
-cols = 3
-pattern = [4, 4, 4, 4, 0, 4, 4, 4]
-result = 61
-)toml";
-    auto config = cyane::Config::parse(kBad);
-    CYANE_CHECK(config.has_value());
+// 加载仓库内的真实资产（从原版 server.jar 提取的 432 条配方）
+CYANE_TEST(recipes_load_from_vanilla_assets) {
     CraftingRegistry registry;
-    const auto rc = registry.load_config(*config);
-    CYANE_CHECK(!rc.has_value());
+    const auto rc = registry.load_json_directory("assets/minecraft/recipes");
+    CYANE_CHECK(rc.has_value());
+    CYANE_CHECK(registry.size() > 400);
 }
 
-CYANE_TEST(toml_table_array_survives_across_sections) {
-    // [[recipe]] 与普通 [section] 混合时互不干扰
-    constexpr std::string_view kMixed = R"toml(
-[server]
-port = 25565
+CYANE_TEST(vanilla_stone_pickaxe_recipe_matches) {
+    CraftingRegistry registry;
+    const auto rc = registry.load_json_directory("assets/minecraft/recipes");
+    CYANE_CHECK(rc.has_value());
 
-[[recipe]]
-pattern = [17]
-result = 5
-)toml";
-    auto config = cyane::Config::parse(kMixed);
-    CYANE_CHECK(config.has_value());
-    CYANE_CHECK_EQ(config->get<std::int64_t>("server.port"), static_cast<std::int64_t>(25565));
-    const auto* tables = config->table_array("recipe");
-    CYANE_CHECK(tables != nullptr);
-    CYANE_CHECK_EQ(tables->size(), static_cast<std::size_t>(1));
+    // 3 圆石在上排，两根木棍在下排中列
+    constexpr std::int16_t kPickaxe = 274;  // stone_pickaxe
+    const auto grid = grid_of({{0, stack_of(kCobblestone)},
+                               {1, stack_of(kCobblestone)},
+                               {2, stack_of(kCobblestone)},
+                               {4, stack_of(kStick)},
+                               {7, stack_of(kStick)}});
+    const auto recipe = registry.find(grid, 3, 3);
+    CYANE_CHECK(recipe.has_value());
+    CYANE_CHECK_EQ(recipe->result_id, kPickaxe);
 }

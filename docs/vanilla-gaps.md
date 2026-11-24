@@ -197,3 +197,20 @@ MapGenCaves 的全部参数与算法，**均与原版一致**：
 
 不依赖模板、可用代码生成的结构：废弃矿井、要塞、海底神殿、下界要塞、
 地牢、沙漠水井——这些可以继续按现有方式逐个实现。
+
+## 资产：已从原版 server.jar 提取
+
+`assets/minecraft/` 下现有（由 `unzip jars/vanilla/server.jar 'assets/minecraft/*'` 得到）：
+
+| 目录 | 数量 | 用途 |
+|---|---|---|
+| `recipes/` | 432 个 JSON | 合成配方，`CraftingRegistry::load_json_directory` 加载，全部命中 |
+| `structures/` | 113 个 NBT | 结构模板（endcity / fossils / igloo / mansion） |
+
+配方已完全切换到 JSON，支持 `crafting_shaped`（含水平镜像）与
+`crafting_shapeless`，原料按 `(item, data)` 匹配、未指定 data 时为通配 32767，
+多候选原料（`key` 为数组，最多 16 个）也已支持。
+
+**结构模板尚未接线**：需要一个 NBT 模板读取器 + 模板驱动的结构放置
+（`TemplateStructurePiece` 那套），目前只有资产文件本身。
+纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

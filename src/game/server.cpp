@@ -1,4 +1,4 @@
-#include "cyane/game/default_recipes.hpp"
+#include "cyane/game/default_furnace.hpp"
 #include "cyane/game/server.hpp"
 #include "cyane/game/player_data.hpp"
 
@@ -92,7 +92,7 @@ std::span<const std::string_view> ServerConfig::known_keys() noexcept {
         "server.max_players", "server.view_distance", "server.tick_rate",
         "server.game_mode", "server.worker_threads", "server.world_dir",
         "server.autosave_interval", "server.player_data_dir", "server.op_file",
-        "server.recipe_file", "server.seed",
+        "server.recipe_dir", "server.structure_dir", "server.furnace_file", "server.seed",
         "log.level", "log.file",
     };
     return keys;
@@ -183,11 +183,23 @@ Result<ServerConfig> ServerConfig::from(const Config& config) {
     }
     out.op_file = std::move(*op_file);
 
-    auto recipe_file = string_value(config, "server.recipe_file", out.recipe_file);
-    if (!recipe_file) {
-        return std::unexpected{std::move(recipe_file.error())};
+    auto recipe_dir = string_value(config, "server.recipe_dir", out.recipe_dir);
+    if (!recipe_dir) {
+        return std::unexpected{std::move(recipe_dir.error())};
     }
-    out.recipe_file = std::move(*recipe_file);
+    out.recipe_dir = std::move(*recipe_dir);
+
+    auto structure_dir = string_value(config, "server.structure_dir", out.structure_dir);
+    if (!structure_dir) {
+        return std::unexpected{std::move(structure_dir.error())};
+    }
+    out.structure_dir = std::move(*structure_dir);
+
+    auto furnace_file = string_value(config, "server.furnace_file", out.furnace_file);
+    if (!furnace_file) {
+        return std::unexpected{std::move(furnace_file.error())};
+    }
+    out.furnace_file = std::move(*furnace_file);
 
     auto log_level = string_value(config, "log.level", out.log_level);
     if (!log_level) {
@@ -254,16 +266,14 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         log::warn("failed to load ops file: {}", rc.error().message);
     }
     server->crafting_ = std::make_unique<item::CraftingRegistry>();
-    auto recipes = Config::load_or_create(server->config_.recipe_file,
-                                          kDefaultRecipesToml);
-    if (recipes) {
-        if (const auto rc = server->crafting_->load_config(*recipes); !rc) {
-            log::warn("failed to load recipes from {}: {}", server->config_.recipe_file, rc.error().message);
-        } else {
-            log::info("loaded {} recipes from {}", server->crafting_->size(), server->config_.recipe_file);
-        }
+    // 原版配方是 assets/minecraft/recipes 下的 JSON（1.12.2 共 432 条）
+    if (const auto rc = server->crafting_->load_json_directory(server->config_.recipe_dir);
+        !rc) {
+        log::warn("failed to load recipes from {}: {}", server->config_.recipe_dir,
+                  rc.error().message);
     } else {
-        log::warn("cannot open recipe file {}: {}", server->config_.recipe_file, recipes.error().message);
+        log::info("loaded {} recipes from {}", server->crafting_->size(),
+                  server->config_.recipe_dir);
     }
     server->player_manager_ = std::make_unique<entity::PlayerManager>();
     context.player_manager = server->player_manager_.get();
@@ -292,6 +302,9 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     server->player_data_store_ = std::make_unique<game::PlayerDataStore>();
     server->player_data_store_->set_dir(server->config_.player_data_dir);
     context.player_data_store = server->player_data_store_.get();
+    // 熔炼与燃料在原版里是硬编码（FurnaceRecipes / TileEntityFurnace），
+    // 暂时仍从 TOML 读，待从源码抽取后改为生成表
+    auto recipes = Config::load_file(server->config_.furnace_file);
     if (recipes) {
         std::unordered_map<std::int16_t, std::int32_t> fuel;
         std::unordered_map<std::int16_t, std::pair<std::int16_t, std::uint8_t>> smelting;

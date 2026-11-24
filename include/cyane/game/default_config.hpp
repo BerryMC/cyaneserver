@@ -34,7 +34,12 @@ world_dir = "world"
 autosave_interval = 300
 player_data_dir = "world/playerdata"
 op_file = "config/ops.json"
-recipe_file = "config/recipes.toml"
+# 原版配方 JSON 目录（assets/minecraft/recipes）
+recipe_dir = "assets/minecraft/recipes"
+# 结构模板目录（assets/minecraft/structures）
+structure_dir = "assets/minecraft/structures"
+# 熔炼/燃料表（原版硬编码，暂由 TOML 提供）
+furnace_file = "config/furnace.toml"
 # 世界种子（留空为随机，支持数字或文本；已存在的 level.dat 优先使用其内部的 RandomSeed）
 seed = ""
 
