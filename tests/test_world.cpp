@@ -25,6 +25,7 @@
 #include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/structure_template.hpp"
 #include "cyane/world/gen_fossil.hpp"
+#include "cyane/world/gen_scattered.hpp"
 #include "cyane/world/template_place.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/structure_seed.hpp"
@@ -2720,4 +2721,89 @@ CYANE_TEST(fossils_appear_in_desert_chunks) {
         }
     }
     CYANE_CHECK(found);
+}
+
+// 散落结构：每 32×32 区块恰有一个起始点
+CYANE_TEST(scattered_start_one_per_32x32_cell) {
+    for (std::int32_t cx = -1; cx <= 1; ++cx) {
+        for (std::int32_t cz = -1; cz <= 1; ++cz) {
+            int starts = 0;
+            for (std::int32_t dx = 0; dx < 32; ++dx) {
+                for (std::int32_t dz = 0; dz < 32; ++dz) {
+                    if (cyane::world::gen::scattered_start(20240601, cx * 32 + dx,
+                                                           cz * 32 + dz)) {
+                        ++starts;
+                    }
+                }
+            }
+            CYANE_CHECK_EQ(starts, 1);
+        }
+    }
+}
+
+// 雪屋：模板生成非空，且含雪块（igloo 主体材料）
+CYANE_TEST(igloo_generates_from_templates) {
+    using cyane::world::gen::BlockTarget;
+    cyane::world::gen::TemplateStore store;
+    store.set_root("assets/minecraft/structures");
+
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    cyane::world::gen::JavaRandom rand{777};
+    CYANE_CHECK(cyane::world::gen::generate_igloo(store, target, rand, 0, 64, 0));
+    CYANE_CHECK(!blocks.empty());
+    // 雪屋由雪块(80)构建：至少出现一次
+    bool has_snow = false;
+    for (const auto& [pos, state] : blocks) {
+        if ((state >> 4) == 80) {
+            has_snow = true;
+            break;
+        }
+    }
+    CYANE_CHECK(has_snow);
+}
+
+// 雪屋接入世界生成：寒冷群系的散落结构起始点应产生雪屋。
+// 种子 1000 在 ±40 区块范围内确定存在这样的点（见下方断言）。
+CYANE_TEST(igloos_appear_at_scattered_starts) {
+    constexpr std::uint64_t kSeed = 1000;
+    cyane::world::gen::ChunkGeneratorOverworld probe{kSeed};
+
+    std::optional<std::pair<int, int>> target;
+    for (int cx = -40; cx < 40 && !target; ++cx) {
+        for (int cz = -40; cz < 40; ++cz) {
+            const auto& b = probe.biome_at_block(cx * 16 + 8, cz * 16 + 8);
+            if ((b.id == 12 || b.id == 30) &&
+                cyane::world::gen::scattered_start(kSeed, cx, cz)) {
+                target = std::pair<int, int>{cx, cz};
+                break;
+            }
+        }
+    }
+    CYANE_CHECK(target.has_value());
+
+    cyane::world::gen::ChunkGeneratorOverworld gen{kSeed};
+    gen.set_structure_dir("assets/minecraft/structures");
+    auto chunk = gen.generate(target->first, target->second);
+    // populate 需要写目标（与 World 侧一致），这里直接把目标绑定到区块
+    cyane::world::gen::BlockTarget sink{
+        .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
+            if (wy < 0 || wy >= cyane::world::kChunkSizeY) return cyane::world::kStateAir;
+            const int lx = wx - chunk.pos().world_x();
+            const int lz = wz - chunk.pos().world_z();
+            if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return cyane::world::kStateAir;
+            return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                  static_cast<std::size_t>(lz));
+        },
+        .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t st) {
+            chunk.set_block_state(wx, wy, wz, st);
+        }};
+    gen.populate(target->first, target->second, chunk, &sink);
+    CYANE_CHECK_EQ(gen.igloo_success(), std::size_t{1});
 }

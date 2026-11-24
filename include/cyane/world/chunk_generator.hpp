@@ -11,6 +11,7 @@
 #include "cyane/world/biome.hpp"
 #include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/gen_fossil.hpp"
+#include "cyane/world/gen_scattered.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/gen_layer_chain.hpp"
 #include "cyane/world/blocks.hpp"
@@ -98,6 +99,22 @@ public:
                 }
             }
         }
+        // MapGenScatteredFeature：每 32×32 区块一个起始点，按群系决定结构类型
+        if (dungeon_target != nullptr && gen::scattered_start(seed_, x, z)) {
+            const auto& b = biome_at_block(x * 16 + 8, z * 16 + 8);
+            if (b.id == 12 || b.id == 30) {  // ice_flats / cold_taiga → 雪屋
+                std::int32_t ground = 64;
+                for (int y = 255; y >= 1; --y) {
+                    if (dungeon_target->get(x * 16 + 8, y, z * 16 + 8) != kStateAir) {
+                        ground = y + 1;
+                        break;
+                    }
+                }
+                (void)gen::generate_igloo(templates_, *dungeon_target, rand, x * 16, ground - 1,
+                                          z * 16);
+                ++igloo_success_;
+            }
+        }
         generate_ores(x, z, chunk, rand);
         generate_decorations(x, z, chunk, rand);
     }
@@ -107,6 +124,7 @@ public:
     // 结构模板目录（首次需要化石时才读磁盘）
     void set_structure_dir(std::filesystem::path dir) { templates_.set_root(std::move(dir)); }
     [[nodiscard]] std::size_t dungeon_success() const noexcept { return dungeon_success_; }
+    [[nodiscard]] std::size_t igloo_success() const noexcept { return igloo_success_; }
 
     // 单个方块坐标的群系（矿脉/装饰用）
     [[nodiscard]] const biome::BiomeInfo& biome_at_block(std::int32_t bx, std::int32_t bz) {
@@ -131,6 +149,7 @@ private:
     static constexpr int kDungeonChance = 8;  // settings.dungeonChance
     std::uint64_t seed_{0};
     std::size_t dungeon_success_{0};
+    std::size_t igloo_success_{0};
     gen::TemplateStore templates_;
     layer::BiomeChain biome_chain_;
     std::mutex biome_mutex_;

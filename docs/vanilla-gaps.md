@@ -243,6 +243,12 @@ MapGenCaves 的全部参数与算法，**均与原版一致**：
 埋深 `max(top-15-rand(10), 10)`；沙漠(2/17)与沼泽(6/134) 按 1/64 触发
 （接在 `generate_decorations` 里）。实测 24×24 沙漠区块中能出现骨架。
 
-**仍未实现**：endcity / igloo / mansion 的 `MapGenStructure` 子类
-（它们的 pieces 是链式生长的，比化石复杂得多）。
+**雪屋（igloo）已接入**（`gen_scattered.hpp`）：`MapGenScatteredFeature` 的
+32 区块网格 + salt 14357617 判定起始点，冰原/冷针叶林触发；
+`ComponentScatteredFeaturePieces.Igloo` 逐行对照——top 模板按
+Rotation.values() 选朝向，50% 概率接 i = nextInt(8)+4 段 middle 纵向串联，
+最后接 bottom；`connected_pos()` 对应 `Template.calculateConnectedPos`。
+
+**仍未实现**：endcity / mansion（pieces 是随机生长的房间图，比 igloo 复杂得多），
+以及 igloo 地下室的箱子战利品表。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。
