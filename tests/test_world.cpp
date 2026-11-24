@@ -23,6 +23,7 @@
 #include "cyane/world/gen_layer_island.hpp"
 #include "cyane/world/gen_layer_zoom.hpp"
 #include "cyane/world/gen_desert_well.hpp"
+#include "cyane/world/structure_template.hpp"
 #include "cyane/world/gen_dungeon.hpp"
 #include "cyane/world/structure_seed.hpp"
 #include "cyane/world/chunk_generator.hpp"
@@ -2524,4 +2525,68 @@ CYANE_TEST(desert_well_structure_matches_vanilla) {
         }};
     stone_blocks[{0, 64, 0}] = cyane::world::kStateStone;
     CYANE_CHECK(!cyane::world::gen::generate_desert_well(stone_target, 0, 65, 0));
+}
+
+// 原版结构模板：gzip NBT，palette + blocks
+CYANE_TEST(structure_template_loads_vanilla_nbt) {
+    const auto tpl = cyane::world::tpl::load("assets/minecraft/structures/endcity/bridge_piece.nbt");
+    CYANE_CHECK(tpl.has_value());
+    // 尺寸来自 size 列表，必须为正且块数非零
+    CYANE_CHECK(tpl->size_x > 0);
+    CYANE_CHECK(tpl->size_y > 0);
+    CYANE_CHECK(tpl->size_z > 0);
+    CYANE_CHECK(!tpl->blocks.empty());
+    // 每个方块都在模板尺寸内
+    for (const auto& b : tpl->blocks) {
+        CYANE_CHECK(b.x >= 0 && b.x < tpl->size_x);
+        CYANE_CHECK(b.y >= 0 && b.y < tpl->size_y);
+        CYANE_CHECK(b.z >= 0 && b.z < tpl->size_z);
+    }
+}
+
+// palette 属性 -> 内部状态（id<<4|meta）的映射规则
+CYANE_TEST(template_block_state_mapping_matches_vanilla) {
+    using cyane::world::nbt::make_compound;
+    using cyane::world::nbt::make_string;
+    using cyane::world::tpl::detail::block_id_by_name;
+    using cyane::world::tpl::detail::resolve_state;
+
+    // 无属性：meta 0
+    const auto plain = resolve_state("minecraft:cobblestone", make_compound({}));
+    CYANE_CHECK_EQ(static_cast<int>(plain >> 4), static_cast<int>(block_id_by_name("cobblestone")));
+    CYANE_CHECK_EQ(static_cast<int>(plain & 0xF), 0);
+
+    // planks variant=birch -> meta 2
+    const auto birch = resolve_state("minecraft:planks", make_compound({
+        {"variant", make_string("birch")}}));
+    CYANE_CHECK_EQ(static_cast<int>(birch >> 4), 5);
+    CYANE_CHECK_EQ(static_cast<int>(birch & 0xF), 2);
+
+    // wool color=red -> meta 14
+    const auto red = resolve_state("minecraft:wool", make_compound({
+        {"color", make_string("red")}}));
+    CYANE_CHECK_EQ(static_cast<int>(red >> 4), 35);
+    CYANE_CHECK_EQ(static_cast<int>(red & 0xF), 14);
+
+    // 楼梯：facing=east(索引5) half=top -> 4 | (5-5) = 4
+    const auto stairs = resolve_state("minecraft:purpur_stairs", make_compound({
+        {"facing", make_string("east")}, {"half", make_string("top")},
+        {"shape", make_string("straight")}}));
+    CYANE_CHECK_EQ(static_cast<int>(stairs & 0xF), 4);
+    // facing=north(索引2) half=bottom -> 5-2 = 3
+    const auto north = resolve_state("minecraft:purpur_stairs", make_compound({
+        {"facing", make_string("north")}, {"half", make_string("bottom")}}));
+    CYANE_CHECK_EQ(static_cast<int>(north & 0xF), 3);
+
+    // 柱体：axis=y -> meta 0；axis=x -> meta 4
+    const auto pillar_y = resolve_state("minecraft:purpur_pillar", make_compound({
+        {"axis", make_string("y")}}));
+    CYANE_CHECK_EQ(static_cast<int>(pillar_y & 0xF), 0);
+    const auto pillar_x = resolve_state("minecraft:purpur_pillar", make_compound({
+        {"axis", make_string("x")}}));
+    CYANE_CHECK_EQ(static_cast<int>(pillar_x & 0xF), 4);
+
+    // 未知方块 -> 空气
+    CYANE_CHECK_EQ(resolve_state("minecraft:not_a_block", make_compound({})),
+                   cyane::world::kStateAir);
 }

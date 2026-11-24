@@ -217,6 +217,19 @@ MapGenCaves 的全部参数与算法，**均与原版一致**：
 以及 Material.WOOD 的 39 个方块、木质工具/门/船/弓等类型分支。
 `config/furnace.toml` 已删除，配方系统不再依赖任何 TOML。
 
-**结构模板尚未接线**：需要一个 NBT 模板读取器 + 模板驱动的结构放置
-（`TemplateStructurePiece` 那套），目前只有资产文件本身。
+**结构模板读取器已实现**（`structure_template.hpp`）：
+- `load(path)` 读 gzip NBT，解析 size / palette / blocks（对应 `Template.read`）
+- `resolve_state()` 把 palette 的 (Name, Properties) 映射为 `id<<4|meta`：
+  · 无属性 → meta 0
+  · `color` → EnumDyeColor 的 metadata（16 色）
+  · `variant` → 各方块枚举（planks / wooden_slab / stone_slab / stone_slab2）
+  · `log` / `log2` → BlockPlanks 枚举（log2 减 4）再叠加 `axis` 位
+  · 楼梯 `facing`+`half` → `(top?4:0) | (5 - facing 索引)`
+  · `axis` → x=4 / z=8 / y=0
+  · 无法识别的组合退回 meta 0
+- 名字/id 表由 `tools/extract_block_states.py` 从源码生成（254 个方块）
+
+**仍未实现**：模板的放置（`Template.addBlocksToWorld` 的旋转/镜像、
+`TemplateStructurePiece` 的锚点与包围盒），以及 endcity/fossils/igloo/mansion
+各自的 `MapGenStructure` 子类。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。
