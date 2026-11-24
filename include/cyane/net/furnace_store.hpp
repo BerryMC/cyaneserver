@@ -8,6 +8,8 @@
 #include <vector>
 #include <unordered_map>
 
+#include "cyane/item/furnace_fuel.hpp"
+#include "cyane/item/furnace_table.hpp"
 #include "cyane/item/item_stack.hpp"
 
 namespace cyane::net {
@@ -84,13 +86,11 @@ public:
     }
 
     [[nodiscard]] bool is_fuel(std::int16_t item_id) const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return fuel_.contains(item_id);
+        return item::burn_time(item::ItemStack{item_id, 1, 0}) > 0;
     }
 
     [[nodiscard]] bool is_smeltable(std::int16_t item_id) const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return smelting_.contains(item_id);
+        return smelt_result(item::ItemStack{item_id, 1, 0}).has_value();
     }
 
     item::ItemStack merge_into_furnace(std::int64_t pos_key, std::size_t fslot, item::ItemStack moving) {
@@ -158,28 +158,39 @@ public:
     static constexpr std::int32_t kCookTicks = 200;
 
 private:
+    // FurnaceRecipes.getSmeltingResult：按 (item, metadata) 匹配，输入 data 为 32767 时通配
+    [[nodiscard]] static std::optional<item::ItemStack> smelt_result(
+        const item::ItemStack& input) {
+        if (input.empty()) {
+            return std::nullopt;
+        }
+        for (const auto& entry : item::kSmelting) {
+            if (entry.input_id != input.id) {
+                continue;
+            }
+            if (entry.input_data != 32767 && entry.input_data != input.damage) {
+                continue;
+            }
+            return item::ItemStack{entry.output_id, 1, entry.output_data};
+        }
+        return std::nullopt;
+    }
+
     // 可冶炼：有输入、有对应产物、且产物槽能容纳（空 或 同物可叠到 64）
     [[nodiscard]] bool can_smelt(const FurnaceState& f) const {
-        if (f.input.empty()) {
-            return false;
-        }
-        const auto it = smelting_.find(f.input.id);
-        if (it == smelting_.end()) {
+        const auto result = smelt_result(f.input);
+        if (!result) {
             return false;
         }
         if (f.output.empty()) {
             return true;
         }
-        return f.output.id == it->second.result && f.output.damage == 0 &&
-               f.output.count + it->second.count <= item::kMaxStack;
+        return f.output.id == result->id && f.output.damage == result->damage &&
+               f.output.count + result->count <= item::kMaxStack;
     }
 
-    [[nodiscard]] std::int32_t fuel_burn_time(const item::ItemStack& fuel) const {
-        if (fuel.empty()) {
-            return 0;
-        }
-        const auto it = fuel_.find(fuel.id);
-        return it != fuel_.end() ? it->second : 0;
+    [[nodiscard]] static std::int32_t fuel_burn_time(const item::ItemStack& fuel) {
+        return item::burn_time(fuel);
     }
 
     // 槽位变动后即时重估点燃：可冶炼且未点燃且有燃料 → 点火（消耗 1 燃料）。
@@ -205,9 +216,9 @@ private:
             if (can_smelt(f)) {
                 if (++f.cook_time >= kCookTicks) {
                     f.cook_time = 0;
-                    const auto& r = smelting_.at(f.input.id);
+                    const auto r = smelt_result(f.input).value_or(item::ItemStack{});
                     if (f.output.empty()) {
-                        f.output = item::ItemStack{r.result, r.count, 0};
+                        f.output = item::ItemStack{r.id, r.count, r.damage};
                     } else {
                         f.output.count = static_cast<std::uint8_t>(
                             std::min<int>(f.output.count + r.count, item::kMaxStack));

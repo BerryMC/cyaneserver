@@ -78,11 +78,6 @@ public:
     // 向内联字符串/内存解析单条配方（测试用）
     [[nodiscard]] cyane::Result<void> load_json(std::string_view text);
 
-    // 加载 [[smelting]]（input→result）与 [[fuel]]（item→ticks）表
-    [[nodiscard]] cyane::Result<void> load_furnace_config(
-        const cyane::Config& config,
-        std::unordered_map<std::int16_t, std::int32_t>& fuel,
-        std::unordered_map<std::int16_t, std::pair<std::int16_t, std::uint8_t>>& smelting) const;
 
     [[nodiscard]] bool empty() const noexcept { return recipes_.empty(); }
     [[nodiscard]] std::size_t size() const noexcept { return recipes_.size(); }

@@ -166,12 +166,7 @@ set_target_properties(cyane PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_
 
 add_custom_target(cyane_codegen DEPENDS "${CYANE_REGISTRY_HEADER}")
 
-# 把 config/furnace.toml 嵌入为默认熔炼/燃料表：首次启动且文件缺失时自动写出
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/config/furnace.toml")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/config/furnace.toml" CYANE_DEFAULT_RECIPES)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/default_furnace.hpp.in"
-               "${CYANE_GENERATED_DIR}/cyane/game/default_furnace.hpp" @ONLY)
+
 
 if(CYANE_BUILD_TESTS)
   enable_testing()

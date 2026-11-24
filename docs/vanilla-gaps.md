@@ -211,6 +211,12 @@ MapGenCaves 的全部参数与算法，**均与原版一致**：
 `crafting_shapeless`，原料按 `(item, data)` 匹配、未指定 data 时为通配 32767，
 多候选原料（`key` 为数组，最多 16 个）也已支持。
 
+熔炼与燃料同为硬编码（`FurnaceRecipes` / `TileEntityFurnace`），已由
+`tools/extract_furnace.py` 抽成 `furnace_table.hpp` + `furnace_fuel.hpp`：
+82 条熔炼（含 16 色带釉陶瓦与鱼类循环）、13 条显式燃料，
+以及 Material.WOOD 的 39 个方块、木质工具/门/船/弓等类型分支。
+`config/furnace.toml` 已删除，配方系统不再依赖任何 TOML。
+
 **结构模板尚未接线**：需要一个 NBT 模板读取器 + 模板驱动的结构放置
 （`TemplateStructurePiece` 那套），目前只有资产文件本身。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

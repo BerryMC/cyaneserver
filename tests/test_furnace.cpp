@@ -1,4 +1,5 @@
 #include "cyane/net/furnace_store.hpp"
+#include "cyane/item/furnace_fuel.hpp"
 #include "test_framework.hpp"
 
 using cyane::net::FurnaceStore;
@@ -104,4 +105,64 @@ CYANE_TEST(furnace_output_accumulates_and_blocks_when_full) {
     CYANE_CHECK_EQ(store.snapshot(key).output.count, static_cast<std::uint8_t>(64));
     CYANE_CHECK_EQ(store.snapshot(key).input.count, static_cast<std::uint8_t>(1));
     CYANE_CHECK_EQ(store.snapshot(key).cook_time, 0);
+}
+
+// TileEntityFurnace.getItemBurnTime：分支顺序与数值逐项对齐
+CYANE_TEST(burn_time_matches_vanilla) {
+    using cyane::item::burn_time;
+    using cyane::item::ItemStack;
+    const auto stack = [](std::int16_t id, std::int16_t dmg = 0) {
+        return ItemStack{id, 1, dmg};
+    };
+
+    CYANE_CHECK_EQ(burn_time(ItemStack{}), 0);            // 空
+    CYANE_CHECK_EQ(burn_time(stack(263)), 1600);          // 煤炭
+    CYANE_CHECK_EQ(burn_time(stack(263, 1)), 1600);       // 木炭（同一物品不同 meta）
+    CYANE_CHECK_EQ(burn_time(stack(5)), 300);             // 木板（Material.WOOD）
+    CYANE_CHECK_EQ(burn_time(stack(17)), 300);            // 原木
+    CYANE_CHECK_EQ(burn_time(stack(162)), 300);           // 深色原木
+    CYANE_CHECK_EQ(burn_time(stack(53)), 300);            // 橡木楼梯
+    CYANE_CHECK_EQ(burn_time(stack(126)), 150);           // 木半砖（显式分支优先于材质）
+    CYANE_CHECK_EQ(burn_time(stack(280)), 100);           // 木棍
+    CYANE_CHECK_EQ(burn_time(stack(25)), 300);            // 音符盒
+    CYANE_CHECK_EQ(burn_time(stack(324)), 200);           // 木门
+    CYANE_CHECK_EQ(burn_time(stack(427)), 200);           // 云杉门
+    CYANE_CHECK_EQ(burn_time(stack(333)), 400);           // 船
+    CYANE_CHECK_EQ(burn_time(stack(261)), 300);           // 弓
+    CYANE_CHECK_EQ(burn_time(stack(259)), 0);             // 打火石
+    CYANE_CHECK_EQ(burn_time(stack(1)), 0);               // 石头
+    CYANE_CHECK_EQ(burn_time(stack(330)), 0);             // 铁门
+}
+
+// FurnaceRecipes：按 (item, metadata) 匹配
+CYANE_TEST(smelting_table_matches_vanilla) {
+    using cyane::item::kSmelting;
+    const auto find = [](std::int16_t id, std::int16_t dmg) -> const cyane::item::SmeltingEntry* {
+        for (const auto& e : kSmelting) {
+            if (e.input_id == id && (e.input_data == 32767 || e.input_data == dmg)) {
+                return &e;
+            }
+        }
+        return nullptr;
+    };
+
+    const auto* iron = find(15, 0);  // 铁矿石
+    CYANE_CHECK(iron != nullptr);
+    CYANE_CHECK_EQ(iron->output_id, 265);  // 铁锭
+    CYANE_CHECK_NEAR(iron->experience, 0.7f, 1e-6);
+
+    const auto* sand = find(12, 0);  // 沙子
+    CYANE_CHECK(sand != nullptr);
+    CYANE_CHECK_EQ(sand->output_id, 20);  // 玻璃
+
+    const auto* log = find(17, 0);  // 原木 -> 木炭（meta 1）
+    CYANE_CHECK(log != nullptr);
+    CYANE_CHECK_EQ(log->output_id, 263);
+    CYANE_CHECK_EQ(log->output_data, 1);
+
+    const auto* potato = find(392, 0);
+    CYANE_CHECK(potato != nullptr);
+    CYANE_CHECK_EQ(potato->output_id, 393);  // 烤马铃薯
+
+    CYANE_CHECK(find(1, 0) == nullptr);  // 石头不可熔炼
 }

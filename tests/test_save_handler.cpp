@@ -42,7 +42,6 @@ cyane::ServerConfig server_config(const TemporaryWorld& world) {
     config.player_data_dir = (world.path / "playerdata").string();
     config.op_file = (world.path / "ops.json").string();
     config.recipe_dir = (world.path / "missing_recipes").string();
-    config.furnace_file = (world.path / "missing_furnace.toml").string();
     config.bind_address = "127.0.0.1";
     config.port = 0;
     config.worker_threads = 1;

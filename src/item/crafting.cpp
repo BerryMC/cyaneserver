@@ -321,48 +321,4 @@ std::optional<Recipe> CraftingRegistry::find_2x2(const std::array<ItemStack, 4>&
     return find(grid, 2, 2);
 }
 
-Result<void> CraftingRegistry::load_furnace_config(
-    const Config& config,
-    std::unordered_map<std::int16_t, std::int32_t>& fuel,
-    std::unordered_map<std::int16_t, std::pair<std::int16_t, std::uint8_t>>& smelting) const {
-    fuel.clear();
-    smelting.clear();
-    if (const auto* tables = config.table_array("smelting")) {
-        for (const auto& table : *tables) {
-            const auto in_it = table.find("input");
-            const auto out_it = table.find("result");
-            if (in_it == table.end() || out_it == table.end() ||
-                !std::holds_alternative<std::int64_t>(in_it->second) ||
-                !std::holds_alternative<std::int64_t>(out_it->second)) {
-                return make_error(ErrorCode::config, "smelting: need integer 'input' and 'result'");
-            }
-            const auto in_id = std::get<std::int64_t>(in_it->second);
-            const auto out_id = std::get<std::int64_t>(out_it->second);
-            if (in_id <= 0 || in_id > 0x7FFF || out_id <= 0 || out_id > 0x7FFF) {
-                return make_error(ErrorCode::config, "smelting: item id out of range");
-            }
-            smelting[static_cast<std::int16_t>(in_id)] =
-                {static_cast<std::int16_t>(out_id), 1};
-        }
-    }
-    if (const auto* tables = config.table_array("fuel")) {
-        for (const auto& table : *tables) {
-            const auto item_it = table.find("item");
-            const auto ticks_it = table.find("ticks");
-            if (item_it == table.end() || ticks_it == table.end() ||
-                !std::holds_alternative<std::int64_t>(item_it->second) ||
-                !std::holds_alternative<std::int64_t>(ticks_it->second)) {
-                return make_error(ErrorCode::config, "fuel: need integer 'item' and 'ticks'");
-            }
-            const auto item_id = std::get<std::int64_t>(item_it->second);
-            const auto ticks = std::get<std::int64_t>(ticks_it->second);
-            if (item_id <= 0 || item_id > 0x7FFF || ticks <= 0) {
-                return make_error(ErrorCode::config, "fuel: invalid item id or ticks");
-            }
-            fuel[static_cast<std::int16_t>(item_id)] = static_cast<std::int32_t>(ticks);
-        }
-    }
-    return {};
-}
-
 }  // namespace cyane::item

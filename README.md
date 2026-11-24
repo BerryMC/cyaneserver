@@ -128,7 +128,6 @@ cmake --build build -j2
 |---|---|
 | `config/server.toml` | 服务端配置（内置默认值，带注释） |
 | `assets/minecraft/` | 原版资产：432 条配方 JSON + 113 个结构模板（从 server.jar 提取） |
-| `config/furnace.toml` | 熔炼/燃料表（原版为硬编码，暂由 TOML 提供） |
 | `config/ops.json` | OP 列表（空数组） |
 | `world/` | `level.dat`、`session.lock` 等，首次启动按种子生成 |
 
