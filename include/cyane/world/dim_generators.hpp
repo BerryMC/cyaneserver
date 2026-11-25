@@ -5,6 +5,7 @@
 #include <vector>
 #include "cyane/world/blocks.hpp"
 #include "cyane/world/chunk.hpp"
+#include "cyane/world/gen_end_placement.hpp"
 #include "cyane/world/gen_end_terrain.hpp"
 #include "cyane/world/gen_hell_terrain.hpp"
 #include "cyane/world/gen_nether_fortress.hpp"
@@ -80,12 +81,42 @@ private:
 // 1.12.2 原版末地浮空岛区块生成器（ChunkGeneratorEnd 逐行转写）
 class ChunkGeneratorEnd {
 public:
-    explicit ChunkGeneratorEnd(std::int64_t seed) : terrain_(seed) {}
+    explicit ChunkGeneratorEnd(std::int64_t seed, std::filesystem::path structure_dir = {})
+        : seed_(seed), terrain_(seed) {
+        if (!structure_dir.empty()) {
+            templates_.set_root(std::move(structure_dir));
+        }
+    }
 
-    void generate(int chunk_x, int chunk_z, Chunk& chunk) { terrain_.generate(chunk_x, chunk_z, chunk); }
+    void generate(int chunk_x, int chunk_z, Chunk& chunk) {
+        terrain_.generate(chunk_x, chunk_z, chunk);
+
+        // MapGenEndCity：20 区块网格 + 岛屿判定 + y >= 60
+        const auto y = end_placement::city_start_y(
+            terrain_, static_cast<std::uint64_t>(seed_), chunk_x, chunk_z);
+        if (!y.has_value()) {
+            return;
+        }
+        gen::BlockTarget target{
+            .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
+                if (wy < 0 || wy >= kChunkSizeY) return kStateAir;
+                const int lx = wx - chunk.pos().world_x();
+                const int lz = wz - chunk.pos().world_z();
+                if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return kStateAir;
+                return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                      static_cast<std::size_t>(lz));
+            },
+            .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
+                chunk.set_block_state(wx, wy, wz, state);
+            }};
+        JavaRandom rand{static_cast<std::uint64_t>(seed_)};
+        (void)generate_end_city(templates_, target, rand, chunk_x * 16, *y, chunk_z * 16);
+    }
 
 private:
+    std::int64_t seed_;
     EndTerrainGenerator terrain_;
+    TemplateStore templates_;
 };
 
 }  // namespace cyane::world::gen

@@ -3,6 +3,8 @@
 // NoiseGeneratorSimplex 的参考实现（同一 seed 下逐方块哈希一致），断言的是"原版数值"，
 // 不是"当前实现恰好算出来的数"。
 
+#include "cyane/world/gen_end_placement.hpp"
+#include "cyane/world/dim_generators.hpp"
 #include "test_framework.hpp"
 
 #include <cstdint>
@@ -258,4 +260,49 @@ CYANE_TEST(end_different_seed_differs) {
     EndTerrainGenerator generator_c{42};
     generator_c.generate(1, 2, c);
     CYANE_CHECK(!same_blocks(a, c));
+}
+
+// 末地城已接入：20 区块网格中命中且满足岛屿/高度条件时应生成末地城
+CYANE_TEST(end_city_appears_in_end_chunks) {
+    constexpr std::uint64_t kSeed = 4242;
+    cyane::world::gen::EndTerrainGenerator terrain{static_cast<std::int64_t>(kSeed)};
+
+    // 先定位（网格 + 岛屿 + y>=60 都是纯计算），再生成那一个区块
+    std::optional<std::int32_t> y;
+    int found_cx = 0;
+    int found_cz = 0;
+    for (int cx = -200; cx <= 200 && !y; ++cx) {
+        for (int cz = -200; cz <= 200; ++cz) {
+            if (auto v = cyane::world::gen::end_placement::city_start_y(terrain, kSeed, cx, cz)) {
+                y = v;
+                found_cx = cx;
+                found_cz = cz;
+                break;
+            }
+        }
+    }
+    CYANE_CHECK(y.has_value());
+    if (!y) {
+        return;
+    }
+    CYANE_CHECK(*y >= 60);
+
+    cyane::world::gen::ChunkGeneratorEnd gen{static_cast<std::int64_t>(kSeed),
+                                             "assets/minecraft/structures"};
+    cyane::world::Chunk chunk{cyane::world::ChunkPos{found_cx, found_cz}};
+    gen.generate(found_cx, found_cz, chunk);
+
+    // 末地城由紫珀块(201)构成
+    bool has_purpur = false;
+    for (std::size_t x = 0; x < 16 && !has_purpur; ++x) {
+        for (std::size_t z = 0; z < 16 && !has_purpur; ++z) {
+            for (int yy = 0; yy < cyane::world::kChunkSizeY; ++yy) {
+                if ((chunk.block_at(x, yy, z) >> 4) == 201) {
+                    has_purpur = true;
+                    break;
+                }
+            }
+        }
+    }
+    CYANE_CHECK(has_purpur);
 }

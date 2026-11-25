@@ -299,6 +299,10 @@ GenLayer 链（实测 9ms/点，41 万次采样会让测试挂住）。现在用
   120 组 (seed, chunk) 逐方块 bit-identical
 - 下界要塞已接进 `ChunkGeneratorHell`（prepareHeights → buildSurfaces → caves → bridge）
 
-**仍未实现**：末地城的接入（缺 `getYPosForStructure` 的岛屿高度采样）、
-各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
+**末地城已接入**（`gen_end_placement.hpp`）：
+`getYPosForStructure`（按朝向取四角、`findGroundBlockIdx` 取最小高度）、
+`isIslandChunk`（`x²+z² > 4096` 且岛高 `>= 0`）、`canSpawnStructureAtCoords`
+（20 区块网格 + salt 10387313 + 网格内两次 `nextInt(9)` 取平均 + `y >= 60`）。
+
+**仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

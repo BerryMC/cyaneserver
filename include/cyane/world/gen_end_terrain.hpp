@@ -43,6 +43,12 @@ public:
     // 对应 ChunkGeneratorEnd.generateChunk 的地形部分。
     // 原版每次都新建 ChunkPrimer，故这里同样要求 chunk 是新建（全空气）的区块：
     // 生成器只写 end_stone（空气位无需写，等价于原版写 AIR）。
+    // ChunkGeneratorEnd.isIslandChunk：远离中心 (4096 = 64²) 且该处岛高 >= 0
+    [[nodiscard]] bool is_island_chunk(int cx, int cz) const {
+        return static_cast<long long>(cx) * cx + static_cast<long long>(cz) * cz > 4096LL &&
+               get_island_height_value(cx, cz, 1, 1) >= 0.0F;
+    }
+
     void generate(int chunk_x, int chunk_z, Chunk& chunk) {
         // 原版 generateChunk 开头的 this.rand.setSeed(x * 341873128712L + z * 132897987541L)：
         // 地形本身不消费 rand，这条只是给后续 populate（end city / chorus / gateway）铺随机序列，
