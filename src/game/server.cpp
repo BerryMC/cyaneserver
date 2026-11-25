@@ -307,6 +307,9 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     context.block_ticks = server->block_ticks_.get();
     server->world_ = std::make_unique<world::World>();
     context.world = server->world_.get();
+    // 下界维度：独立 World + 下界生成器（区块只驻留内存）
+    server->nether_world_ = std::make_unique<world::World>();
+    context.nether_world = server->nether_world_.get();
     context.tick_stats = &server->stats_;
     context.view_distance = server->config_.view_distance;
     context.save_world = [srv = server.get()] { srv->request_save(); };
@@ -348,6 +351,7 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         // 注入世界生成器（使用 level.dat 的 RandomSeed）
         server->world_->set_generator(static_cast<std::uint64_t>(actual_seed),
                                       server->config_.structure_dir);
+        server->nether_world_->set_hell_generator(static_cast<std::uint64_t>(actual_seed));
         log::info("world generator initialized with seed {}", actual_seed);
     }
 

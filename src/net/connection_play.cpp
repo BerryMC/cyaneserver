@@ -152,6 +152,21 @@ bool Connection::handle_play_position(std::int32_t packet_id, ByteSpan payload) 
         }
     }
     player_pos_ = pos;
+
+    // 传送门：站在传送门方块里触发维度切换（原版 Entity.onEntityCollidedWithBlock）
+    if (portal_cooldown_ > 0) {
+        --portal_cooldown_;
+    } else if (context_.nether_world != nullptr && context_.world != nullptr && !dead_) {
+        const auto bx = static_cast<std::int32_t>(std::floor(player_pos_.x));
+        const auto by = static_cast<std::int32_t>(std::floor(player_pos_.y));
+        const auto bz = static_cast<std::int32_t>(std::floor(player_pos_.z));
+        if (world::block_id(context_.world->block_at(bx, by, bz)) == 90) {
+            if (travel_through_portal()) {
+                return true;
+            }
+        }
+    }
+
     if (context_.player_manager != nullptr) {
         context_.player_manager->update_position(player_id_, pos);
     }

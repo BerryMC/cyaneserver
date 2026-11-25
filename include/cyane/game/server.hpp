@@ -181,6 +181,8 @@ private:
     std::unique_ptr<game::OpManager> op_manager_;
     std::unique_ptr<item::CraftingRegistry> crafting_;
     std::unique_ptr<world::World> world_;
+    // 下界维度（与主世界共用种子，区块只驻留内存）
+    std::unique_ptr<world::World> nether_world_;
     std::unique_ptr<game::WorldPersistence> persistence_;
     world::storage::SaveHandler save_handler_;
     world::storage::WorldInfo world_info_;

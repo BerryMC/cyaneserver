@@ -2958,3 +2958,35 @@ CYANE_TEST(villages_appear_at_grid_starts) {
     gen.populate(target->first, target->second, chunk, &sink);
     CYANE_CHECK(gen.village_success() >= 1);
 }
+
+// 下界维度：独立的 World + 下界生成器
+CYANE_TEST(world_nether_dimension_generates_hell) {
+    cyane::world::World nether;
+    CYANE_CHECK(!nether.is_hell());
+    nether.set_hell_generator(4242);
+    CYANE_CHECK(nether.is_hell());
+
+    const auto chunk = nether.chunk_at(cyane::world::ChunkPos{0, 0});
+    // 下界：y=0 与 y=127 是基岩，中间是下界岩（高度 128，不是 256）
+    CYANE_CHECK_EQ(chunk.block_at(0, 0, 0), cyane::world::kStateBedrock);
+    CYANE_CHECK_EQ(chunk.block_at(0, 127, 0), cyane::world::kStateBedrock);
+    CYANE_CHECK_EQ(chunk.block_at(0, 128, 0), cyane::world::kStateAir);
+    // y<32 可能是岩浆海，这里只断言"整块存在下界岩"
+    bool has_netherrack = false;
+    for (std::size_t x = 0; x < 16 && !has_netherrack; ++x) {
+        for (std::size_t z = 0; z < 16 && !has_netherrack; ++z) {
+            for (int y = 0; y < cyane::world::kChunkSizeY; ++y) {
+                if (chunk.block_at(x, y, z) == cyane::world::kStateNetherrack) {
+                    has_netherrack = true;
+                    break;
+                }
+            }
+        }
+    }
+    CYANE_CHECK(has_netherrack);
+
+    // 同一坐标两次取到同样的区块
+    const auto again = nether.chunk_at(cyane::world::ChunkPos{0, 0});
+    CYANE_CHECK_EQ(again.block_at(7, 20, 7), chunk.block_at(7, 20, 7));
+    CYANE_CHECK_EQ(again.block_at(0, 127, 0), cyane::world::kStateBedrock);
+}

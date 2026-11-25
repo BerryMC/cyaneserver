@@ -313,9 +313,16 @@ GenLayer 链（实测 9ms/点，41 万次采样会让测试挂住）。现在用
 - 打火石点黑曜石已接通：`ItemFlintAndSteel` 的顺序（先 offset(face) 点火，
   再用 `try_spawn_portal` 点亮）
 
-**仍未实现（传送门的剩余部分）**：维度切换本身——`Entity.changeDimension`、
-`Teleporter.destinationCoordinateCache`、玩家进入传送门的碰撞检测与 Respawn 封包、
-以及末地的黑曜石平台分支。
+**维度切换已实现**：
+- `World::set_hell_generator`：下界用独立生成器，区块只驻留内存（不写 region）
+- `Server` 启动时创建下界 `World`，与主世界共用种子
+- 连接侧：`dimension_`、`portal_cooldown_`、`switch_dimension()`（清空区块缓存 +
+  发 Respawn）、`travel_through_portal()`（坐标 8:1 缩放 → `place_in_portal` →
+  切维度 → 位置包 → 重发视距内区块）
+- 站在传送门方块里即触发（对齐 `onEntityCollidedWithBlock`），落点后有 5 秒冷却
+
+**仍未实现（传送门的剩余部分）**：`Teleporter.destinationCoordinateCache`、
+末地的黑曜石平台分支、下界区块的持久化（目前退出即丢）。
 
 **仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

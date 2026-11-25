@@ -1,5 +1,6 @@
 #include "cyane/net/connection.hpp"
 #include "cyane/world/gen_portal_shape.hpp"
+#include "cyane/world/gen_portal_travel.hpp"
 
 #include <algorithm>
 #include <array>
@@ -711,4 +712,80 @@ void Connection::update_digging(std::uint64_t now_ms) {
     }
 }
 
+}
+
+bool cyane::net::Connection::switch_dimension(std::int32_t dim) {
+    world::World* target = dim == -1 ? context_.nether_world : overworld_world_;
+    if (target == nullptr) {
+        return false;
+    }
+    // 客户端会随 Respawn 丢弃整个世界的区块缓存
+    loaded_chunks_.clear();
+    pending_chunks_.clear();
+    pending_chunk_keys_.clear();
+    has_center_ = false;
+
+    dimension_ = dim;
+    context_.world = target;
+
+    cyane::ByteWriter respawn;
+    respawn.i32(dim);
+    respawn.u8(2);  // normal
+    respawn.u8(context_.game_mode);
+    respawn.string("default");
+    send_packet(proto::play_cb::kRespawn, respawn.data());
+    return true;
+}
+
+bool cyane::net::Connection::travel_through_portal() {
+    if (context_.world == nullptr || context_.nether_world == nullptr) {
+        return false;
+    }
+    const bool to_nether = dimension_ == 0;
+    // 原版坐标缩放：主世界 ↔ 下界 8:1
+    const double scale = to_nether ? 0.125 : 8.0;
+    const double tx = player_pos_.x * scale;
+    const double tz = player_pos_.z * scale;
+    const double ty = player_pos_.y;
+
+    world::World* dst = to_nether ? context_.nether_world : overworld_world_;
+    world::gen::BlockTarget target{
+        .get = [dst](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
+            return dst->block_at(wx, wy, wz);
+        },
+        .set = [dst](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
+            dst->set_block(wx, wy, wz, state);
+        }};
+    // 目的地放置用的随机源：按目标列派生（原版走 world.rand，这里保证确定性）
+    world::gen::JavaRandom rand{static_cast<std::uint64_t>(
+        static_cast<std::int64_t>(tx) * 341873128712LL +
+        static_cast<std::int64_t>(tz) * 132897987541LL)};
+    const auto entry = world::gen::portal::place_in_portal(target, rand, tx, ty, tz);
+
+    if (!switch_dimension(to_nether ? -1 : 0)) {
+        return false;
+    }
+    player_pos_.x = static_cast<double>(entry.x) + 0.5;
+    player_pos_.y = static_cast<double>(entry.y);
+    player_pos_.z = static_cast<double>(entry.z) + 0.5;
+    portal_cooldown_ = 100;  // 5 秒，避免落在门里立刻被传回去
+
+    cyane::ByteWriter pos_out;
+    pos_out.f64(player_pos_.x);
+    pos_out.f64(player_pos_.y);
+    pos_out.f64(player_pos_.z);
+    pos_out.f32(0.0f);
+    pos_out.f32(0.0f);
+    pos_out.u8(0);
+    send_packet(proto::play_cb::kPlayerPositionLook, pos_out.data());
+
+    if (context_.player_manager != nullptr) {
+        context_.player_manager->update_position(player_id_, player_pos_);
+    }
+    const auto chunk = world::ChunkPos::from_world(static_cast<std::int32_t>(player_pos_.x),
+                                                   static_cast<std::int32_t>(player_pos_.z));
+    if (chunk) {
+        update_view(*chunk);
+    }
+    return true;
 }

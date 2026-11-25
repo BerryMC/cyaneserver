@@ -14,6 +14,7 @@ namespace cyane::net {
 Connection::Connection(Socket socket, std::string peer, Reactor& reactor, ConnectionContext context)
     : socket_(std::move(socket)), peer_(std::move(peer)), reactor_(&reactor),
       context_(std::move(context)), inbox_(kMaxInboxBytes), scratch_() {
+    overworld_world_ = context_.world;
     log::debug("connection {} -> {}", fd(), peer_);
 }
 

@@ -316,8 +316,15 @@ CYANE_TEST(integration_malformed_tab_complete_does_not_kill_server) {
     cyane::append(request, frame_with(cyane::proto::login_sb::kLoginStart, login));
     CYANE_CHECK(client->send_bytes(cyane::ByteSpan{request}));
 
-    // 读到 LoginSuccess（首包 SetCompression 未压缩，与既有登录测试一致）
-    auto first = client->receive_packet();
+    // 读到 LoginSuccess（首包 SetCompression 未压缩，与既有登录测试一致）。
+    // 服务端 accept/登录处理是异步的，慢机器（尤其 ASan）下首包可能晚到，这里轮询等待。
+    std::optional<cyane::Bytes> first;
+    for (int attempt = 0; attempt < 20 && !first; ++attempt) {
+        first = client->receive_packet();
+        if (!first) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{25});
+        }
+    }
     CYANE_CHECK(first.has_value());
     bool entered = false;
     if (first) {

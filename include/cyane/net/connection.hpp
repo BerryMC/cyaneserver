@@ -85,6 +85,8 @@ struct ConnectionContext {
     game::OpManager* op_manager{nullptr};
     item::CraftingRegistry* crafting{nullptr};
     cyane::world::World* world{nullptr};
+    // 下界维度（未启用时为 nullptr）
+    cyane::world::World* nether_world{nullptr};
     const cyane::TickStats* tick_stats{nullptr};
     std::int32_t view_distance{10};
     std::int32_t max_players{20};
@@ -244,6 +246,11 @@ private:
     // 从待发表取 limit 个区块发出（tick 周期调用，限制每 tick 突发量）
     void send_pending_chunks(std::size_t limit);
     void send_chunk(world::ChunkPos pos);
+    // 维度切换：清理区块缓存 + 发 Respawn + 换世界指针
+    bool switch_dimension(std::int32_t dim);
+    // 走进传送门：算目标坐标、找/造门、切换维度
+    bool travel_through_portal();
+    [[nodiscard]] std::int32_t dimension() const noexcept { return dimension_; }
     void unload_chunk(world::ChunkPos pos);
     // 多人可见性：广播自己、补发他人、投递收件箱
     void broadcast_spawn();
@@ -378,6 +385,9 @@ private:
     std::shared_ptr<PlayerHub::Entry> hub_entry_;
     Uuid uuid_;
     entity::Position player_pos_{};
+    world::World* overworld_world_{nullptr};
+    std::int32_t dimension_{0};
+    std::int32_t portal_cooldown_{0};
     bool player_on_ground_{true};  // 移动包尾部的 onGround（击退竖直门控用）
     // Entity.fallDistance：由移动包逐次累加（Entity.updateFallState），爆击判定用
     float fall_distance_{0.0f};
