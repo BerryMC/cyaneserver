@@ -12,7 +12,10 @@
 #include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/gen_fossil.hpp"
 #include "cyane/world/gen_desert_pyramid.hpp"
+#include "cyane/world/gen_stronghold.hpp"
+#include "cyane/world/gen_structure_select.hpp"
 #include "cyane/world/gen_village.hpp"
+#include "cyane/world/gen_woodland_mansion.hpp"
 #include "cyane/world/gen_mineshaft.hpp"
 #include "cyane/world/gen_jungle_temple.hpp"
 #include "cyane/world/gen_scattered.hpp"
@@ -122,6 +125,40 @@ public:
             }
         }
 
+        // MapGenWoodlandMansion：80 区块网格 + 黑森林（半径 32 内全为黑森林）
+        if (dungeon_target != nullptr) {
+            if (gen::select::mansion_start_chunk(seed_, x, z, area_sampler(),
+                                                 gen::select::is_roofed_forest)) {
+                auto chunk_world_x = x * 16;
+                auto chunk_world_z = z * 16;
+                JavaRandom mansion_rand{seed_};
+                if (gen::generate_woodland_mansion(templates_, *dungeon_target, mansion_rand,
+                                                  chunk_world_x + 8, 64, chunk_world_z + 8)) {
+                    ++mansion_success_;
+                }
+            }
+        }
+
+        // MapGenStronghold：环带撒点（每世界 128 个），命中区块时生成
+        if (dungeon_target != nullptr) {
+            if (!strongholds_ready_) {
+                strongholds_ = gen::select::stronghold_positions(
+                    seed_, area_sampler(), gen::select::is_land_biome);
+                strongholds_ready_ = true;
+            }
+            for (const auto& [sx, sz] : strongholds_) {
+                if (sx != x || sz != z) {
+                    continue;
+                }
+                JavaRandom stronghold_rand{seed_};
+                if (gen::stronghold::generate_stronghold_at_chunk(*dungeon_target, stronghold_rand,
+                                                                  x, z)) {
+                    ++stronghold_success_;
+                }
+                break;
+            }
+        }
+
         // MapGenScatteredFeature：每 32×32 区块一个起始点，按群系决定结构类型
         if (dungeon_target != nullptr && gen::scattered_start(seed_, x, z)) {
             const auto& b = biome_at_block(x * 16 + 8, z * 16 + 8);
@@ -170,8 +207,18 @@ public:
     [[nodiscard]] std::size_t temple_success() const noexcept { return temple_success_; }
     [[nodiscard]] std::size_t mineshaft_success() const noexcept { return mineshaft_success_; }
     [[nodiscard]] std::size_t village_success() const noexcept { return village_success_; }
+    [[nodiscard]] std::size_t mansion_success() const noexcept { return mansion_success_; }
+    [[nodiscard]] std::size_t stronghold_success() const noexcept { return stronghold_success_; }
 
     // 单个方块坐标的群系（矿脉/装饰用）
+    // 区域群系采样器（一次跑完整条 GenLayer 链）
+    [[nodiscard]] gen::select::AreaSampler area_sampler() {
+        return [this](std::int32_t x, std::int32_t z, std::int32_t w, std::int32_t h) {
+            std::lock_guard<std::mutex> lock(biome_mutex_);
+            return biome_chain_.biome_area(x, z, w, h);
+        };
+    }
+
     [[nodiscard]] const biome::BiomeInfo& biome_at_block(std::int32_t bx, std::int32_t bz) {
         std::lock_guard<std::mutex> lock(biome_mutex_);
         return biome::by_id(biome_chain_.voronoi->get_ints(bx, bz, 1, 1).front());
@@ -199,6 +246,10 @@ private:
     std::size_t temple_success_{0};
     std::size_t mineshaft_success_{0};
     std::size_t village_success_{0};
+    std::size_t mansion_success_{0};
+    std::size_t stronghold_success_{0};
+    std::vector<std::pair<std::int32_t, std::int32_t>> strongholds_;
+    bool strongholds_ready_{false};
     gen::TemplateStore templates_;
     // 结构放置用独立随机源：原版的 MapGenStructure 有自己的 rand，
     // 与 Biome.decorate 的随机源互不干扰

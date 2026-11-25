@@ -28,6 +28,13 @@ struct BiomeChain {
         const auto values = voronoi->get_ints(block_x, block_z, 1, 1);
         return values.empty() ? 0 : values[0];
     }
+
+    // 批量取区域：一次跑完整条链，避免逐点调用把链重算 N 次
+    [[nodiscard]] std::vector<std::int32_t> biome_area(std::int32_t block_x, std::int32_t block_z,
+                                                       std::int32_t width,
+                                                       std::int32_t height) const {
+        return voronoi->get_ints(block_x, block_z, width, height);
+    }
 };
 
 [[nodiscard]] inline BiomeChain make_overworld_biome_chain(std::int64_t seed) {

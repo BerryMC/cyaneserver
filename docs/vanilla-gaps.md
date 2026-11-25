@@ -278,9 +278,17 @@ Rotation.values() 选朝向，50% 概率接 i = nextInt(8)+4 段 middle 纵向�
 - `gen_stronghold.hpp`（1938 行）：12 种零件、权重表与 5 次重试、
   四种门、末地传送门框架（12 框架）
 
-**仍未实现**（结构性缺口，不是遗漏）：
-- 要塞的选址：`MapGenStronghold.generatePositions` 需要按群系环带撒点，
-  依赖 BiomeProvider，未转写 → 要塞暂不接入世界生成
-- 林地府邸的起始网格判定（80 区块 + 黑森林过滤）未转写 → 暂不接入
-- 各结构的箱子战利品表内容、刷怪笼 TileEntity、村民实体
+**选址逻辑已补齐**（`gen_structure_select.hpp`）：
+- `mansion_start_chunk`：80 区块网格 + `World.setRandomSeed(..., 10387319)` 撒点 +
+  半径 32 内全为黑森林（`areBiomesViable`）
+- `stronghold_positions`：`generatePositions` 的 128 个环带位置
+  （distance=32、spread=3 的递增逻辑、`findBiomePosition` 的 ±112 格搜索、
+  环形角度与 `nextDouble` 抖动的顺序全部照抄）
+- 两者都已接入主世界 populate，府邸与要塞会真实生成
+
+**性能注意**：选址要采样大片区域，原先逐点调 `biome_at_block` 会重跑整条
+GenLayer 链（实测 9ms/点，41 万次采样会让测试挂住）。现在用
+`BiomeChain::biome_area()` 一次取回整块区域，调用方传 `AreaSampler`。
+
+**仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

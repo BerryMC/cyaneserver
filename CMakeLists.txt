@@ -197,6 +197,7 @@ if(CYANE_BUILD_TESTS)
     tests/test_gen_village.cpp
     tests/test_gen_woodland_mansion.cpp
     tests/test_gen_stronghold.cpp
+    tests/test_structure_select.cpp
     tests/test_gen_mineshaft.cpp
     tests/test_gen_nether_fortress.cpp
     tests/test_gen_end_city.cpp
