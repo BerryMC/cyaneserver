@@ -1,4 +1,5 @@
 #include "cyane/net/connection.hpp"
+#include "cyane/world/gen_portal_shape.hpp"
 
 #include <algorithm>
 #include <array>
@@ -310,6 +311,35 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
             open_crafting_table(detail::block_key(cx, cy, cz));
             return true;
         }
+        // 打火石点黑曜石：在相邻空气处点火，再由 BlockPortal 识别门框
+        // （ItemFlintAndSteel.onItemUse 的顺序：先 offset(face) 判定空气并点火，再尝试点亮门）
+        if (inventory_.hotbar_item(selected_slot_).id == 259 &&  // flint_and_steel
+            clicked == world::block_id(world::kStateObsidian)) {
+            static constexpr std::int32_t kFaceDx[6] = {0, 0, 0, 0, -1, 1};
+            static constexpr std::int32_t kFaceDy[6] = {-1, 1, 0, 0, 0, 0};
+            static constexpr std::int32_t kFaceDz[6] = {0, 0, -1, 1, 0, 0};
+            const int f = *face;
+            if (f >= 0 && f < 6) {
+                const auto px = cx + kFaceDx[f];
+                const auto py = cy + kFaceDy[f];
+                const auto pz = cz + kFaceDz[f];
+                if (context_.world->block_at(px, py, pz) == world::kStateAir) {
+                    world::gen::BlockTarget portal_target{
+                        .get = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz) {
+                            return context_.world->block_at(wx, wy, wz);
+                        },
+                        .set = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz,
+                                      std::uint16_t state) {
+                            set_block_and_broadcast(wx, wy, wz, state);
+                        }};
+                    set_block_and_broadcast(px, py, pz, world::kStateFire);
+                    if (world::gen::portal::try_spawn_portal(portal_target, px, py, pz)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
         // 可切换方块：拉杆/活板门/栅栏门/木门——翻转 meta 开关位
         if (context_.world != nullptr && !sneaking_) {
             const auto clicked_state = context_.world->block_at(cx, cy, cz);

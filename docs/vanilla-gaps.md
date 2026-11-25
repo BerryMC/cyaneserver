@@ -304,5 +304,18 @@ GenLayer 链（实测 9ms/点，41 万次采样会让测试挂住）。现在用
 `isIslandChunk`（`x²+z² > 4096` 且岛高 `>= 0`）、`canSpawnStructureAtCoords`
 （20 区块网格 + salt 10387313 + 网格内两次 `nextInt(9)` 取平均 + `y >= 60`）。
 
+**下界传送门（算法层）已实现**：
+- `gen_portal_shape.hpp`：`BlockPortal.Size` 逐行转写（下探定底、两侧扩张、
+  黑曜石整圈校验、宽 1..21 / 高 3..21 的限制、`portalBlockCount` 用于防止重复点亮），
+  以及 `try_spawn_portal`（先试 X 轴再试 Z 轴）
+- `gen_portal_travel.hpp`：`Teleporter.placeInExistingPortal`（±128 格按列扫描、
+  取最近）与 `makePortal`（两轮净空搜索 + y=70 兜底 + 建 2×3 门框）
+- 打火石点黑曜石已接通：`ItemFlintAndSteel` 的顺序（先 offset(face) 点火，
+  再用 `try_spawn_portal` 点亮）
+
+**仍未实现（传送门的剩余部分）**：维度切换本身——`Entity.changeDimension`、
+`Teleporter.destinationCoordinateCache`、玩家进入传送门的碰撞检测与 Respawn 封包、
+以及末地的黑曜石平台分支。
+
 **仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

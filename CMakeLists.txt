@@ -197,6 +197,8 @@ if(CYANE_BUILD_TESTS)
     tests/test_gen_village.cpp
     tests/test_gen_woodland_mansion.cpp
     tests/test_gen_stronghold.cpp
+    tests/test_gen_portal_shape.cpp
+    tests/test_gen_portal_travel.cpp
     tests/test_hell_terrain.cpp
     tests/test_end_terrain.cpp
     tests/test_structure_select.cpp
