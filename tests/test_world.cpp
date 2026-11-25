@@ -2993,7 +2993,7 @@ CYANE_TEST(world_nether_dimension_generates_hell) {
     CYANE_CHECK_EQ(again.block_at(0, 127, 0), cyane::world::kStateBedrock);
 }
 
-// 存档分维度：下界写 world_dir/DIM-1/region，与主世界互不覆盖
+// 存档分维度：下界写 <level-name>_nether/region（Spigot 布局），与主世界互不覆盖
 CYANE_TEST(nether_persistence_uses_dim1_directory) {
     const auto root = std::filesystem::temp_directory_path() /
                       std::format("cyane-dim1-{}", static_cast<long>(::getpid()));
@@ -3001,7 +3001,10 @@ CYANE_TEST(nether_persistence_uses_dim1_directory) {
     std::filesystem::remove_all(root, ec);
 
     const auto overworld_dir = root.string();
-    const auto nether_dir = (root / "DIM-1").string();
+    // Spigot：下界是主世界目录的兄弟，名字加 _nether
+    const auto nether_dir = cyane::game::dimension_world_dir(overworld_dir, -1);
+    CYANE_CHECK_EQ(cyane::game::nether_world_dir(overworld_dir), overworld_dir + "_nether");
+    CYANE_CHECK_EQ(cyane::game::end_world_dir(overworld_dir), overworld_dir + "_the_end");
 
     // 主世界：一块石头；下界：一块下界岩（同一坐标，验证不互相覆盖）
     world::World overworld;
@@ -3023,7 +3026,7 @@ CYANE_TEST(nether_persistence_uses_dim1_directory) {
         CYANE_CHECK(nh.save().has_value());
     }
 
-    // DIM-1 目录确实被创建
+    // 下界目录确实被创建
     CYANE_CHECK(std::filesystem::exists(std::filesystem::path{nether_dir} / "region"));
 
     world::World ow_loaded;

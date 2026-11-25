@@ -17,6 +17,27 @@
 
 namespace cyane::game {
 
+// Spigot 的维度目录布局：每个维度一个完整世界目录，
+// 主世界 = level-name，下界 = level-name_nether，末地 = level-name_the_end
+[[nodiscard]] inline std::string dimension_world_dir(std::string_view base,
+                                                     std::int32_t dimension) {
+    if (dimension == -1) {
+        return std::string{base} + "_nether";
+    }
+    if (dimension == 1) {
+        return std::string{base} + "_the_end";
+    }
+    return std::string{base};
+}
+
+[[nodiscard]] inline std::string nether_world_dir(std::string_view base) {
+    return dimension_world_dir(base, -1);
+}
+
+[[nodiscard]] inline std::string end_world_dir(std::string_view base) {
+    return dimension_world_dir(base, 1);
+}
+
 // 世界持久化编排：World 方块编辑 ↔ Anvil region（.mca），箱子/熔炉 ↔ TileEntities，
 // 掉落物 ↔ Entities（minecraft:item）。
 // 载入把磁盘内容合并进内存态；保存把编辑区块（含实体所在区块）写回。

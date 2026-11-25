@@ -321,7 +321,9 @@ GenLayer 链（实测 9ms/点，41 万次采样会让测试挂住）。现在用
   切维度 → 位置包 → 重发视距内区块）
 - 站在传送门方块里即触发（对齐 `onEntityCollidedWithBlock`），落点后有 5 秒冷却
 
-**下界存档已分维度**：下界区块写到 `world_dir/DIM-1/region/*.mca`（原版布局），
+**下界存档已分维度**：下界是独立的兄弟目录 `<level-name>_nether`（**Spigot 布局**，
+不是原版的 `world/DIM-1`；末地对应 `<level-name>_the_end`，见
+`game::dimension_world_dir`），
 与主世界互不覆盖；容器/熔炉/掉落物/生物 store 也按维度独立，
 切换维度时连接的 `context_` 指针随之切换（否则下界开的箱子会写进主世界同坐标的容器）。
 

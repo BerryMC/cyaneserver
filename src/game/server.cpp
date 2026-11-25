@@ -383,17 +383,19 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         log::info("loaded {} chunks from {}", *loaded, server->config_.world_dir);
     }
 
-    // 下界存档放在 world_dir/DIM-1（原版布局）
+    // 下界存档是独立的兄弟目录 <world_dir>_nether（Spigot 布局：
+    // 每个维度一个完整世界目录，各自有 region/ 与 level.dat）
     server->nether_persistence_ = std::make_unique<game::WorldPersistence>(
         *server->nether_world_, *server->nether_containers_, *server->nether_furnaces_,
         *server->nether_item_drops_, *server->nether_mobs_,
-        (std::filesystem::path{server->config_.world_dir} / "DIM-1").string(),
+        game::nether_world_dir(server->config_.world_dir),
         &server->save_handler_);
     server->nether_persistence_->attach_loader();
     if (auto loaded = server->nether_persistence_->load(); !loaded) {
         log::warn("nether load failed: {}", loaded.error().message);
     } else if (*loaded > 0) {
-        log::info("loaded {} chunks from DIM-1", *loaded);
+        log::info("loaded {} chunks from {}", *loaded,
+                  game::nether_world_dir(server->config_.world_dir));
     }
 
     // 生成出生点附近的被动生物；存档已有生物时不再重复生成
