@@ -287,6 +287,12 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     context.furnaces = server->furnaces_.get();
     server->crafting_tables_ = std::make_unique<world::CraftingTableStore>();
     context.crafting_tables = server->crafting_tables_.get();
+    // 记录主世界指针，切维度时用于还原
+    context.overworld_containers = context.containers;
+    context.overworld_furnaces = context.furnaces;
+    context.overworld_item_drops = context.item_drops;
+    context.overworld_mobs = context.mobs;
+    context.overworld_crafting_tables = context.crafting_tables;
     server->mobs_ = std::make_unique<net::MobManager>();
     context.mobs = server->mobs_.get();
     server->xp_orb_manager_ = std::make_unique<net::XPOrbManager>();
@@ -307,9 +313,19 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     context.block_ticks = server->block_ticks_.get();
     server->world_ = std::make_unique<world::World>();
     context.world = server->world_.get();
-    // 下界维度：独立 World + 下界生成器（区块只驻留内存）
+    // 下界维度：独立 World + 独立 store（同坐标在主世界/下界互不影响）
     server->nether_world_ = std::make_unique<world::World>();
     context.nether_world = server->nether_world_.get();
+    server->nether_containers_ = std::make_unique<net::ContainerStore>();
+    context.nether_containers = server->nether_containers_.get();
+    server->nether_furnaces_ = std::make_unique<net::FurnaceStore>();
+    context.nether_furnaces = server->nether_furnaces_.get();
+    server->nether_item_drops_ = std::make_unique<net::ItemDropManager>();
+    context.nether_item_drops = server->nether_item_drops_.get();
+    server->nether_mobs_ = std::make_unique<net::MobManager>();
+    context.nether_mobs = server->nether_mobs_.get();
+    server->nether_crafting_tables_ = std::make_unique<world::CraftingTableStore>();
+    context.nether_crafting_tables = server->nether_crafting_tables_.get();
     context.tick_stats = &server->stats_;
     context.view_distance = server->config_.view_distance;
     context.save_world = [srv = server.get()] { srv->request_save(); };
@@ -365,6 +381,19 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         log::warn("world load failed: {}", loaded.error().message);
     } else if (*loaded > 0) {
         log::info("loaded {} chunks from {}", *loaded, server->config_.world_dir);
+    }
+
+    // 下界存档放在 world_dir/DIM-1（原版布局）
+    server->nether_persistence_ = std::make_unique<game::WorldPersistence>(
+        *server->nether_world_, *server->nether_containers_, *server->nether_furnaces_,
+        *server->nether_item_drops_, *server->nether_mobs_,
+        (std::filesystem::path{server->config_.world_dir} / "DIM-1").string(),
+        &server->save_handler_);
+    server->nether_persistence_->attach_loader();
+    if (auto loaded = server->nether_persistence_->load(); !loaded) {
+        log::warn("nether load failed: {}", loaded.error().message);
+    } else if (*loaded > 0) {
+        log::info("loaded {} chunks from DIM-1", *loaded);
     }
 
     // 生成出生点附近的被动生物；存档已有生物时不再重复生成
@@ -428,6 +457,11 @@ int Server::run(std::uint64_t max_ticks) {
 }
 
 void Server::save_world_now() {
+    if (nether_persistence_ != nullptr) {
+        if (auto saved = nether_persistence_->save(); !saved) {
+            log::warn("nether save failed: {}", saved.error().message);
+        }
+    }
     if (persistence_ == nullptr) {
         return;
     }

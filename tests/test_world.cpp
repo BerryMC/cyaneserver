@@ -60,6 +60,8 @@
 #include "cyane/world/loot/loot_table.hpp"
 #include "cyane/world/map_data.hpp"
 #include "cyane/world/world_settings.hpp"
+#include <format>
+#include <unistd.h>
 #include "test_framework.hpp"
 
 using namespace cyane;
@@ -2989,4 +2991,55 @@ CYANE_TEST(world_nether_dimension_generates_hell) {
     const auto again = nether.chunk_at(cyane::world::ChunkPos{0, 0});
     CYANE_CHECK_EQ(again.block_at(7, 20, 7), chunk.block_at(7, 20, 7));
     CYANE_CHECK_EQ(again.block_at(0, 127, 0), cyane::world::kStateBedrock);
+}
+
+// 存档分维度：下界写 world_dir/DIM-1/region，与主世界互不覆盖
+CYANE_TEST(nether_persistence_uses_dim1_directory) {
+    const auto root = std::filesystem::temp_directory_path() /
+                      std::format("cyane-dim1-{}", static_cast<long>(::getpid()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+
+    const auto overworld_dir = root.string();
+    const auto nether_dir = (root / "DIM-1").string();
+
+    // 主世界：一块石头；下界：一块下界岩（同一坐标，验证不互相覆盖）
+    world::World overworld;
+    overworld.load_chunk(world::ChunkPos{0, 0}, world::Chunk{world::ChunkPos{0, 0}}, true);
+    overworld.set_block(1, 40, 1, world::kStateStone);
+
+    world::World nether;
+    nether.load_chunk(world::ChunkPos{0, 0}, world::Chunk{world::ChunkPos{0, 0}}, true);
+    nether.set_block(1, 40, 1, world::kStateNetherrack);
+
+    {
+        net::ContainerStore c1, c2;
+        net::FurnaceStore f1, f2;
+        net::ItemDropManager d1, d2;
+        net::MobManager m1, m2;
+        game::WorldPersistence ow(overworld, c1, f1, d1, m1, overworld_dir);
+        game::WorldPersistence nh(nether, c2, f2, d2, m2, nether_dir);
+        CYANE_CHECK(ow.save().has_value());
+        CYANE_CHECK(nh.save().has_value());
+    }
+
+    // DIM-1 目录确实被创建
+    CYANE_CHECK(std::filesystem::exists(std::filesystem::path{nether_dir} / "region"));
+
+    world::World ow_loaded;
+    world::World nh_loaded;
+    {
+        net::ContainerStore c1, c2;
+        net::FurnaceStore f1, f2;
+        net::ItemDropManager d1, d2;
+        net::MobManager m1, m2;
+        game::WorldPersistence ow(ow_loaded, c1, f1, d1, m1, overworld_dir);
+        game::WorldPersistence nh(nh_loaded, c2, f2, d2, m2, nether_dir);
+        CYANE_CHECK(ow.load().has_value());
+        CYANE_CHECK(nh.load().has_value());
+    }
+    CYANE_CHECK_EQ(ow_loaded.block_at(1, 40, 1), world::kStateStone);
+    CYANE_CHECK_EQ(nh_loaded.block_at(1, 40, 1), world::kStateNetherrack);
+
+    std::filesystem::remove_all(root, ec);
 }

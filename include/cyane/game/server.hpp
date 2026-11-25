@@ -181,8 +181,14 @@ private:
     std::unique_ptr<game::OpManager> op_manager_;
     std::unique_ptr<item::CraftingRegistry> crafting_;
     std::unique_ptr<world::World> world_;
-    // 下界维度（与主世界共用种子，区块只驻留内存）
+    // 下界维度（与主世界共用种子，存档在 world_dir/DIM-1/）
     std::unique_ptr<world::World> nether_world_;
+    std::unique_ptr<net::ContainerStore> nether_containers_;
+    std::unique_ptr<net::FurnaceStore> nether_furnaces_;
+    std::unique_ptr<net::ItemDropManager> nether_item_drops_;
+    std::unique_ptr<net::MobManager> nether_mobs_;
+    std::unique_ptr<world::CraftingTableStore> nether_crafting_tables_;
+    std::unique_ptr<game::WorldPersistence> nether_persistence_;
     std::unique_ptr<game::WorldPersistence> persistence_;
     world::storage::SaveHandler save_handler_;
     world::storage::WorldInfo world_info_;

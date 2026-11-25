@@ -85,8 +85,19 @@ struct ConnectionContext {
     game::OpManager* op_manager{nullptr};
     item::CraftingRegistry* crafting{nullptr};
     cyane::world::World* world{nullptr};
-    // 下界维度（未启用时为 nullptr）
+    // 下界维度（未启用时为 nullptr）。各 store 按维度独立，避免同坐标互相串。
     cyane::world::World* nether_world{nullptr};
+    ContainerStore* nether_containers{nullptr};
+    FurnaceStore* nether_furnaces{nullptr};
+    ItemDropManager* nether_item_drops{nullptr};
+    MobManager* nether_mobs{nullptr};
+    cyane::world::CraftingTableStore* nether_crafting_tables{nullptr};
+    // 主世界对应指针：切维度时用来还原
+    ContainerStore* overworld_containers{nullptr};
+    FurnaceStore* overworld_furnaces{nullptr};
+    ItemDropManager* overworld_item_drops{nullptr};
+    MobManager* overworld_mobs{nullptr};
+    cyane::world::CraftingTableStore* overworld_crafting_tables{nullptr};
     const cyane::TickStats* tick_stats{nullptr};
     std::int32_t view_distance{10};
     std::int32_t max_players{20};

@@ -727,6 +727,20 @@ bool cyane::net::Connection::switch_dimension(std::int32_t dim) {
 
     dimension_ = dim;
     context_.world = target;
+    // store 跟随维度切换：否则下界开的箱子会写进主世界同坐标的容器
+    if (dim == -1) {
+        context_.containers = context_.nether_containers;
+        context_.furnaces = context_.nether_furnaces;
+        context_.item_drops = context_.nether_item_drops;
+        context_.mobs = context_.nether_mobs;
+        context_.crafting_tables = context_.nether_crafting_tables;
+    } else {
+        context_.containers = context_.overworld_containers;
+        context_.furnaces = context_.overworld_furnaces;
+        context_.item_drops = context_.overworld_item_drops;
+        context_.mobs = context_.overworld_mobs;
+        context_.crafting_tables = context_.overworld_crafting_tables;
+    }
 
     cyane::ByteWriter respawn;
     respawn.i32(dim);

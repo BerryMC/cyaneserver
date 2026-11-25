@@ -48,7 +48,8 @@ public:
         const int enable = 1;
         ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable));
         timeval timeout{};
-        timeout.tv_sec = 5;
+        // ASan + 全量测试并发时服务端响应可能明显变慢，5 秒会造成偶发失败
+        timeout.tv_sec = 30;
         ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
