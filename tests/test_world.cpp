@@ -2917,3 +2917,44 @@ CYANE_TEST(desert_pyramid_appears_at_scattered_starts) {
     gen.populate(target->first, target->second, chunk, &sink);
     CYANE_CHECK_EQ(gen.pyramid_success(), std::size_t{1});
 }
+
+// 村庄接入世界生成：平原/沙漠等群系的 32 区块网格起始点应产生村庄
+CYANE_TEST(villages_appear_at_grid_starts) {
+    constexpr std::uint64_t kSeed = 20240601;
+    cyane::world::gen::ChunkGeneratorOverworld probe{kSeed};
+
+    std::optional<std::pair<int, int>> target;
+    for (int cx = -96; cx < 96 && !target; ++cx) {
+        for (int cz = -96; cz < 96; ++cz) {
+            const auto& b = probe.biome_at_block(cx * 16 + 8, cz * 16 + 8);
+            if (b.id != 1 && b.id != 2 && b.id != 5 && b.id != 35) {
+                continue;
+            }
+            if (cyane::world::gen::village::can_spawn_structure_at_coords(cx, cz, kSeed, b.id)) {
+                target = std::pair<int, int>{cx, cz};
+                break;
+            }
+        }
+    }
+    CYANE_CHECK(target.has_value());
+    if (!target) {
+        return;
+    }
+
+    cyane::world::gen::ChunkGeneratorOverworld gen{kSeed};
+    auto chunk = gen.generate(target->first, target->second);
+    cyane::world::gen::BlockTarget sink{
+        .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
+            if (wy < 0 || wy >= cyane::world::kChunkSizeY) return cyane::world::kStateAir;
+            const int lx = wx - chunk.pos().world_x();
+            const int lz = wz - chunk.pos().world_z();
+            if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return cyane::world::kStateAir;
+            return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                  static_cast<std::size_t>(lz));
+        },
+        .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t st) {
+            chunk.set_block_state(wx, wy, wz, st);
+        }};
+    gen.populate(target->first, target->second, chunk, &sink);
+    CYANE_CHECK(gen.village_success() >= 1);
+}

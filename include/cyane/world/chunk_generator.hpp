@@ -12,6 +12,7 @@
 #include "cyane/world/gen_desert_well.hpp"
 #include "cyane/world/gen_fossil.hpp"
 #include "cyane/world/gen_desert_pyramid.hpp"
+#include "cyane/world/gen_village.hpp"
 #include "cyane/world/gen_mineshaft.hpp"
 #include "cyane/world/gen_jungle_temple.hpp"
 #include "cyane/world/gen_scattered.hpp"
@@ -110,6 +111,17 @@ public:
             }
         }
 
+        // MapGenVillage：32 区块网格 + 群系过滤（平原/沙漠/热带草原/针叶林）
+        if (dungeon_target != nullptr) {
+            const auto& vb = biome_at_block(x * 16 + 8, z * 16 + 8);
+            if (vb.id == 1 || vb.id == 2 || vb.id == 5 || vb.id == 35) {
+                if (gen::village::generate_village_at_chunk(*dungeon_target, structure_rand_, x, z,
+                                                            seed_, 0, vb.id)) {
+                    ++village_success_;
+                }
+            }
+        }
+
         // MapGenScatteredFeature：每 32×32 区块一个起始点，按群系决定结构类型
         if (dungeon_target != nullptr && gen::scattered_start(seed_, x, z)) {
             const auto& b = biome_at_block(x * 16 + 8, z * 16 + 8);
@@ -157,6 +169,7 @@ public:
     [[nodiscard]] std::size_t pyramid_success() const noexcept { return pyramid_success_; }
     [[nodiscard]] std::size_t temple_success() const noexcept { return temple_success_; }
     [[nodiscard]] std::size_t mineshaft_success() const noexcept { return mineshaft_success_; }
+    [[nodiscard]] std::size_t village_success() const noexcept { return village_success_; }
 
     // 单个方块坐标的群系（矿脉/装饰用）
     [[nodiscard]] const biome::BiomeInfo& biome_at_block(std::int32_t bx, std::int32_t bz) {
@@ -185,6 +198,7 @@ private:
     std::size_t pyramid_success_{0};
     std::size_t temple_success_{0};
     std::size_t mineshaft_success_{0};
+    std::size_t village_success_{0};
     gen::TemplateStore templates_;
     // 结构放置用独立随机源：原版的 MapGenStructure 有自己的 rand，
     // 与 Biome.decorate 的随机源互不干扰

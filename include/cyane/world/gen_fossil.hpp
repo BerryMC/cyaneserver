@@ -16,7 +16,7 @@ namespace cyane::world::gen {
 // 结构模板缓存：按相对路径加载 structures 目录下的 NBT（原版 TemplateManager）
 class TemplateStore {
 public:
-    static constexpr std::size_t kMaxTemplates = 32;
+    static constexpr std::size_t kMaxTemplates = 128;
 
     // 预留容量：get() 返回的指针在后续加载时不能失效
     TemplateStore() { entries_.reserve(kMaxTemplates); }

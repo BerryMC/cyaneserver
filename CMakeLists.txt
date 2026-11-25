@@ -194,6 +194,9 @@ if(CYANE_BUILD_TESTS)
     tests/test_anvil.cpp
     tests/test_player_data.cpp
     tests/test_save_handler.cpp
+    tests/test_gen_village.cpp
+    tests/test_gen_woodland_mansion.cpp
+    tests/test_gen_stronghold.cpp
     tests/test_gen_mineshaft.cpp
     tests/test_gen_nether_fortress.cpp
     tests/test_gen_end_city.cpp
