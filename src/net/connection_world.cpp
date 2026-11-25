@@ -714,9 +714,20 @@ void Connection::update_digging(std::uint64_t now_ms) {
 
 }
 
+namespace {
+
+// 维度 -> dimensions[] 索引
+constexpr std::size_t dimension_index(std::int32_t dim) noexcept {
+    return dim == -1 ? 1 : (dim == 1 ? 2 : 0);
+}
+
+constexpr std::int16_t kEndPortalId = 119;
+
+}  // namespace
+
 bool cyane::net::Connection::switch_dimension(std::int32_t dim) {
-    world::World* target = dim == -1 ? context_.nether_world : overworld_world_;
-    if (target == nullptr) {
+    const auto& slot = context_.dimensions[dimension_index(dim)];
+    if (slot.world == nullptr) {
         return false;
     }
     // 客户端会随 Respawn 丢弃整个世界的区块缓存
@@ -726,21 +737,12 @@ bool cyane::net::Connection::switch_dimension(std::int32_t dim) {
     has_center_ = false;
 
     dimension_ = dim;
-    context_.world = target;
-    // store 跟随维度切换：否则下界开的箱子会写进主世界同坐标的容器
-    if (dim == -1) {
-        context_.containers = context_.nether_containers;
-        context_.furnaces = context_.nether_furnaces;
-        context_.item_drops = context_.nether_item_drops;
-        context_.mobs = context_.nether_mobs;
-        context_.crafting_tables = context_.nether_crafting_tables;
-    } else {
-        context_.containers = context_.overworld_containers;
-        context_.furnaces = context_.overworld_furnaces;
-        context_.item_drops = context_.overworld_item_drops;
-        context_.mobs = context_.overworld_mobs;
-        context_.crafting_tables = context_.overworld_crafting_tables;
-    }
+    context_.world = slot.world;
+    context_.containers = slot.containers;
+    context_.furnaces = slot.furnaces;
+    context_.item_drops = slot.item_drops;
+    context_.mobs = slot.mobs;
+    context_.crafting_tables = slot.crafting_tables;
 
     cyane::ByteWriter respawn;
     respawn.i32(dim);
@@ -751,18 +753,18 @@ bool cyane::net::Connection::switch_dimension(std::int32_t dim) {
     return true;
 }
 
-bool cyane::net::Connection::travel_through_portal() {
-    if (context_.world == nullptr || context_.nether_world == nullptr) {
+bool cyane::net::Connection::travel_through_portal(std::int16_t portal_id) {
+    if (context_.world == nullptr) {
         return false;
     }
-    const bool to_nether = dimension_ == 0;
-    // 原版坐标缩放：主世界 ↔ 下界 8:1
-    const double scale = to_nether ? 0.125 : 8.0;
-    const double tx = player_pos_.x * scale;
-    const double tz = player_pos_.z * scale;
-    const double ty = player_pos_.y;
+    const bool to_end = portal_id == kEndPortalId;
+    const std::int32_t target_dim = to_end ? 1 : (dimension_ == 0 ? -1 : 0);
+    const auto& dst_slot = context_.dimensions[dimension_index(target_dim)];
+    if (dst_slot.world == nullptr) {
+        return false;
+    }
+    auto* dst = dst_slot.world;
 
-    world::World* dst = to_nether ? context_.nether_world : overworld_world_;
     world::gen::BlockTarget target{
         .get = [dst](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
             return dst->block_at(wx, wy, wz);
@@ -770,13 +772,33 @@ bool cyane::net::Connection::travel_through_portal() {
         .set = [dst](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
             dst->set_block(wx, wy, wz, state);
         }};
-    // 目的地放置用的随机源：按目标列派生（原版走 world.rand，这里保证确定性）
-    world::gen::JavaRandom rand{static_cast<std::uint64_t>(
-        static_cast<std::int64_t>(tx) * 341873128712LL +
-        static_cast<std::int64_t>(tz) * 132897987541LL)};
-    const auto entry = world::gen::portal::place_in_portal(target, rand, tx, ty, tz);
 
-    if (!switch_dimension(to_nether ? -1 : 0)) {
+    world::gen::portal::PortalTarget entry{};
+    if (to_end) {
+        // 原版 Teleporter.placeInPortal 的末地分支：固定落点 + 5×5 黑曜石平台
+        const auto i = static_cast<std::int32_t>(std::floor(player_pos_.x));
+        const auto j = static_cast<std::int32_t>(std::floor(player_pos_.y)) - 1;
+        const auto k = static_cast<std::int32_t>(std::floor(player_pos_.z));
+        for (std::int32_t j1 = -2; j1 <= 2; ++j1) {
+            for (std::int32_t k1 = -2; k1 <= 2; ++k1) {
+                for (std::int32_t l1 = -1; l1 < 3; ++l1) {
+                    target.set(i + k1, j + l1, k - j1,
+                               l1 < 0 ? world::kStateObsidian : world::kStateAir);
+                }
+            }
+        }
+        entry = {i, j, k};
+    } else {
+        const double scale = dimension_ == 0 ? 0.125 : 8.0;
+        const double tx = player_pos_.x * scale;
+        const double tz = player_pos_.z * scale;
+        world::gen::JavaRandom rand{static_cast<std::uint64_t>(
+            static_cast<std::int64_t>(tx) * 341873128712LL +
+            static_cast<std::int64_t>(tz) * 132897987541LL)};
+        entry = world::gen::portal::place_in_portal(target, rand, tx, player_pos_.y, tz);
+    }
+
+    if (!switch_dimension(target_dim)) {
         return false;
     }
     player_pos_.x = static_cast<double>(entry.x) + 0.5;

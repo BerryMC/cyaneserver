@@ -156,14 +156,15 @@ bool Connection::handle_play_position(std::int32_t packet_id, ByteSpan payload) 
     // 传送门：站在传送门方块里触发维度切换（原版 Entity.onEntityCollidedWithBlock）
     if (portal_cooldown_ > 0) {
         --portal_cooldown_;
-    } else if (context_.nether_world != nullptr && context_.world != nullptr && !dead_) {
+    } else if (context_.world != nullptr && !dead_) {
         const auto bx = static_cast<std::int32_t>(std::floor(player_pos_.x));
         const auto by = static_cast<std::int32_t>(std::floor(player_pos_.y));
         const auto bz = static_cast<std::int32_t>(std::floor(player_pos_.z));
-        if (world::block_id(context_.world->block_at(bx, by, bz)) == 90) {
-            if (travel_through_portal()) {
-                return true;
-            }
+        const auto feet_id = world::block_id(context_.world->block_at(bx, by, bz));
+        // 下界门(90) 与末地门(119) 都会触发维度切换
+        if ((feet_id == 90 || feet_id == 119) &&
+            travel_through_portal(static_cast<std::int16_t>(feet_id))) {
+            return true;
         }
     }
 

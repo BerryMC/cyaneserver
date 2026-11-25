@@ -287,12 +287,6 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     context.furnaces = server->furnaces_.get();
     server->crafting_tables_ = std::make_unique<world::CraftingTableStore>();
     context.crafting_tables = server->crafting_tables_.get();
-    // 记录主世界指针，切维度时用于还原
-    context.overworld_containers = context.containers;
-    context.overworld_furnaces = context.furnaces;
-    context.overworld_item_drops = context.item_drops;
-    context.overworld_mobs = context.mobs;
-    context.overworld_crafting_tables = context.crafting_tables;
     server->mobs_ = std::make_unique<net::MobManager>();
     context.mobs = server->mobs_.get();
     server->xp_orb_manager_ = std::make_unique<net::XPOrbManager>();
@@ -313,19 +307,30 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     context.block_ticks = server->block_ticks_.get();
     server->world_ = std::make_unique<world::World>();
     context.world = server->world_.get();
-    // 下界维度：独立 World + 独立 store（同坐标在主世界/下界互不影响）
+    // 三维度的 World 与 store 表：切维度时按索引整体替换 context_ 的当前指针
+    context.dimensions[0] = {context.world, context.containers, context.furnaces,
+                             context.item_drops, context.mobs, context.crafting_tables};
+    context.dimensions[1] = {server->nether_world_.get(), server->nether_containers_.get(),
+                             server->nether_furnaces_.get(), server->nether_item_drops_.get(),
+                             server->nether_mobs_.get(),
+                             server->nether_crafting_tables_.get()};
+    context.dimensions[2] = {server->end_world_.get(), server->end_containers_.get(),
+                             server->end_furnaces_.get(), server->end_item_drops_.get(),
+                             server->end_mobs_.get(), server->end_crafting_tables_.get()};
+    // 下界与末地：各自独立的 World + store（同坐标跨维度互不影响）
     server->nether_world_ = std::make_unique<world::World>();
-    context.nether_world = server->nether_world_.get();
     server->nether_containers_ = std::make_unique<net::ContainerStore>();
-    context.nether_containers = server->nether_containers_.get();
     server->nether_furnaces_ = std::make_unique<net::FurnaceStore>();
-    context.nether_furnaces = server->nether_furnaces_.get();
     server->nether_item_drops_ = std::make_unique<net::ItemDropManager>();
-    context.nether_item_drops = server->nether_item_drops_.get();
     server->nether_mobs_ = std::make_unique<net::MobManager>();
-    context.nether_mobs = server->nether_mobs_.get();
     server->nether_crafting_tables_ = std::make_unique<world::CraftingTableStore>();
-    context.nether_crafting_tables = server->nether_crafting_tables_.get();
+
+    server->end_world_ = std::make_unique<world::World>();
+    server->end_containers_ = std::make_unique<net::ContainerStore>();
+    server->end_furnaces_ = std::make_unique<net::FurnaceStore>();
+    server->end_item_drops_ = std::make_unique<net::ItemDropManager>();
+    server->end_mobs_ = std::make_unique<net::MobManager>();
+    server->end_crafting_tables_ = std::make_unique<world::CraftingTableStore>();
     context.tick_stats = &server->stats_;
     context.view_distance = server->config_.view_distance;
     context.save_world = [srv = server.get()] { srv->request_save(); };
@@ -368,6 +373,8 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         server->world_->set_generator(static_cast<std::uint64_t>(actual_seed),
                                       server->config_.structure_dir);
         server->nether_world_->set_hell_generator(static_cast<std::uint64_t>(actual_seed));
+        server->end_world_->set_end_structure_dir(server->config_.structure_dir);
+        server->end_world_->set_end_generator(static_cast<std::uint64_t>(actual_seed));
         log::info("world generator initialized with seed {}", actual_seed);
     }
 
@@ -381,6 +388,19 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         log::warn("world load failed: {}", loaded.error().message);
     } else if (*loaded > 0) {
         log::info("loaded {} chunks from {}", *loaded, server->config_.world_dir);
+    }
+
+    // 末地存档：<world_dir>_the_end
+    server->end_persistence_ = std::make_unique<game::WorldPersistence>(
+        *server->end_world_, *server->end_containers_, *server->end_furnaces_,
+        *server->end_item_drops_, *server->end_mobs_,
+        game::end_world_dir(server->config_.world_dir), &server->save_handler_);
+    server->end_persistence_->attach_loader();
+    if (auto loaded = server->end_persistence_->load(); !loaded) {
+        log::warn("end load failed: {}", loaded.error().message);
+    } else if (*loaded > 0) {
+        log::info("loaded {} chunks from {}", *loaded,
+                  game::end_world_dir(server->config_.world_dir));
     }
 
     // 下界存档是独立的兄弟目录 <world_dir>_nether（Spigot 布局：
@@ -458,12 +478,35 @@ int Server::run(std::uint64_t max_ticks) {
     return 0;
 }
 
+namespace {
+
+// 维度目录也各写一份 level.dat（Spigot 每个世界目录都有独立的 level.dat）
+void write_dimension_level_dat(const std::string& dir, const world::storage::WorldInfo& info) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    world::storage::SaveHandler handler;
+    if (!handler.open(dir, std::nullopt, /*store_player_data=*/false)) {
+        return;
+    }
+    (void)handler.save_world_info(info);
+}
+
+}  // namespace
+
 void Server::save_world_now() {
     if (nether_persistence_ != nullptr) {
         if (auto saved = nether_persistence_->save(); !saved) {
             log::warn("nether save failed: {}", saved.error().message);
         }
     }
+    if (end_persistence_ != nullptr) {
+        if (auto saved = end_persistence_->save(); !saved) {
+            log::warn("end save failed: {}", saved.error().message);
+        }
+    }
+    // 维度目录各写一份 level.dat
+    write_dimension_level_dat(game::nether_world_dir(config_.world_dir), world_info_);
+    write_dimension_level_dat(game::end_world_dir(config_.world_dir), world_info_);
     if (persistence_ == nullptr) {
         return;
     }

@@ -189,6 +189,14 @@ private:
     std::unique_ptr<net::MobManager> nether_mobs_;
     std::unique_ptr<world::CraftingTableStore> nether_crafting_tables_;
     std::unique_ptr<game::WorldPersistence> nether_persistence_;
+    // 末地维度（world_the_end）
+    std::unique_ptr<world::World> end_world_;
+    std::unique_ptr<net::ContainerStore> end_containers_;
+    std::unique_ptr<net::FurnaceStore> end_furnaces_;
+    std::unique_ptr<net::ItemDropManager> end_item_drops_;
+    std::unique_ptr<net::MobManager> end_mobs_;
+    std::unique_ptr<world::CraftingTableStore> end_crafting_tables_;
+    std::unique_ptr<game::WorldPersistence> end_persistence_;
     std::unique_ptr<game::WorldPersistence> persistence_;
     world::storage::SaveHandler save_handler_;
     world::storage::WorldInfo world_info_;

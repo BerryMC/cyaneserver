@@ -95,7 +95,16 @@ public:
         generator_.reset();
     }
 
+    void set_end_generator(std::uint64_t seed) {
+        end_generator_ = std::make_unique<gen::ChunkGeneratorEnd>(
+            static_cast<std::int64_t>(seed), end_structure_dir_);
+        generator_.reset();
+    }
+
+    void set_end_structure_dir(std::filesystem::path dir) { end_structure_dir_ = std::move(dir); }
+
     [[nodiscard]] bool is_hell() const noexcept { return hell_generator_ != nullptr; }
+    [[nodiscard]] bool is_end() const noexcept { return end_generator_ != nullptr; }
 
     // 世界存档：整体替换区块内容（explicit 语义：缺失 section = 空气）。
     // 从磁盘启动载入时 dirty=false（文件即权威，无需回写）；程序化构造传 true。
@@ -328,7 +337,8 @@ private:
 
     // 单个区块的装饰，带"只跑一次"门闸（原版 Chunk.isTerrainPopulated）
     void populate_one_locked(StoredChunk& stored) {
-        if (!generator_ || hell_generator_ != nullptr || stored.chunk.terrain_populated()) {
+        if (!generator_ || hell_generator_ != nullptr || end_generator_ != nullptr ||
+            stored.chunk.terrain_populated()) {
             return;
         }
         stored.chunk.set_terrain_populated(true);
@@ -437,11 +447,15 @@ private:
                 return *chunks_.emplace(key, std::move(sc)).first->second;
             }
         }
-        if (generator_ || hell_generator_) {
+        if (generator_ || hell_generator_ || end_generator_) {
             auto sc = std::make_shared<StoredChunk>();
             if (hell_generator_) {
                 world::Chunk chunk{pos};
                 hell_generator_->generate(pos.x, pos.z, chunk);
+                sc->chunk = std::move(chunk);
+            } else if (end_generator_) {
+                world::Chunk chunk{pos};
+                end_generator_->generate(pos.x, pos.z, chunk);
                 sc->chunk = std::move(chunk);
             } else {
                 sc->chunk = generator_->generate(pos.x, pos.z);
@@ -494,7 +508,9 @@ private:
     std::unordered_map<std::int64_t, std::shared_ptr<StoredChunk>> chunks_;
     ChunkLoader loader_;  // WorldPersistence 注入；ensure_locked 在持锁状态下调用
     std::unique_ptr<gen::ChunkGeneratorOverworld> generator_;
-    std::unique_ptr<gen::ChunkGeneratorHell> hell_generator_;  // 世界生成器（M5）
+    std::unique_ptr<gen::ChunkGeneratorHell> hell_generator_;
+    std::unique_ptr<gen::ChunkGeneratorEnd> end_generator_;
+    std::filesystem::path end_structure_dir_;  // 世界生成器（M5）
 };
 
 }

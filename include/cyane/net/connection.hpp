@@ -85,19 +85,17 @@ struct ConnectionContext {
     game::OpManager* op_manager{nullptr};
     item::CraftingRegistry* crafting{nullptr};
     cyane::world::World* world{nullptr};
-    // 下界维度（未启用时为 nullptr）。各 store 按维度独立，避免同坐标互相串。
-    cyane::world::World* nether_world{nullptr};
-    ContainerStore* nether_containers{nullptr};
-    FurnaceStore* nether_furnaces{nullptr};
-    ItemDropManager* nether_item_drops{nullptr};
-    MobManager* nether_mobs{nullptr};
-    cyane::world::CraftingTableStore* nether_crafting_tables{nullptr};
-    // 主世界对应指针：切维度时用来还原
-    ContainerStore* overworld_containers{nullptr};
-    FurnaceStore* overworld_furnaces{nullptr};
-    ItemDropManager* overworld_item_drops{nullptr};
-    MobManager* overworld_mobs{nullptr};
-    cyane::world::CraftingTableStore* overworld_crafting_tables{nullptr};
+    // 每个维度一套独立的 World 与 store（同坐标在主世界/下界/末地互不影响）
+    struct DimensionStores {
+        cyane::world::World* world{nullptr};
+        ContainerStore* containers{nullptr};
+        FurnaceStore* furnaces{nullptr};
+        ItemDropManager* item_drops{nullptr};
+        MobManager* mobs{nullptr};
+        cyane::world::CraftingTableStore* crafting_tables{nullptr};
+    };
+    // 索引：0 = 主世界、1 = 下界、2 = 末地
+    std::array<DimensionStores, 3> dimensions{};
     const cyane::TickStats* tick_stats{nullptr};
     std::int32_t view_distance{10};
     std::int32_t max_players{20};
@@ -260,7 +258,7 @@ private:
     // 维度切换：清理区块缓存 + 发 Respawn + 换世界指针
     bool switch_dimension(std::int32_t dim);
     // 走进传送门：算目标坐标、找/造门、切换维度
-    bool travel_through_portal();
+    bool travel_through_portal(std::int16_t portal_id);
     [[nodiscard]] std::int32_t dimension() const noexcept { return dimension_; }
     void unload_chunk(world::ChunkPos pos);
     // 多人可见性：广播自己、补发他人、投递收件箱

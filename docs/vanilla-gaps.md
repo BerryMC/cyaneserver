@@ -327,8 +327,15 @@ GenLayer 链（实测 9ms/点，41 万次采样会让测试挂住）。现在用
 与主世界互不覆盖；容器/熔炉/掉落物/生物 store 也按维度独立，
 切换维度时连接的 `context_` 指针随之切换（否则下界开的箱子会写进主世界同坐标的容器）。
 
+**末地维度已接入**：<level-name>_the_end 独立世界目录、独立的 World/store/
+WorldPersistence，`set_end_generator` 用末地地形 + 末地城；
+走进末地传送门（方块 id 119）会切到末地并在落点铺 5×5 黑曜石平台
+（`Teleporter.placeInPortal` 的末地分支）。
+
+三个维度的 level.dat 都会各写一份（Spigot 每个世界目录都有独立的 level.dat）。
+
 **仍未实现（传送门的剩余部分）**：`Teleporter.destinationCoordinateCache`、
-末地的黑曜石平台分支、末地存档（末地维度尚未接入服务器）。
+末地返回主世界的出生点逻辑、末地龙与返回传送门。
 
 **仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

@@ -3046,3 +3046,47 @@ CYANE_TEST(nether_persistence_uses_dim1_directory) {
 
     std::filesystem::remove_all(root, ec);
 }
+
+// 末地维度：独立的 World + 末地生成器（浮空岛，无基岩）
+CYANE_TEST(world_end_dimension_generates_islands) {
+    cyane::world::World end;
+    CYANE_CHECK(!end.is_end());
+    end.set_end_generator(4242);
+    CYANE_CHECK(end.is_end());
+    CYANE_CHECK(!end.is_hell());
+
+    const auto chunk = end.chunk_at(cyane::world::ChunkPos{0, 0});
+    // 末地：中心岛只有末地石，没有基岩
+    std::size_t end_stone = 0;
+    for (std::size_t x = 0; x < 16; ++x) {
+        for (std::size_t z = 0; z < 16; ++z) {
+            for (int y = 0; y < cyane::world::kChunkSizeY; ++y) {
+                const auto state = chunk.block_at(x, y, z);
+                CYANE_CHECK(state != cyane::world::kStateBedrock);
+                if (state == cyane::world::kStateEndStone) {
+                    ++end_stone;
+                }
+            }
+        }
+    }
+    CYANE_CHECK(end_stone > 0);
+
+    // 外岛是稀疏的：扫若干远处区块，至少要有一个是纯空气
+    bool found_void = false;
+    for (int cx = 200; cx < 220 && !found_void; ++cx) {
+        const auto far = end.chunk_at(cyane::world::ChunkPos{cx, 200});
+        std::size_t solid = 0;
+        for (std::size_t x = 0; x < 16 && solid == 0; ++x) {
+            for (std::size_t z = 0; z < 16 && solid == 0; ++z) {
+                for (int y = 0; y < cyane::world::kChunkSizeY; ++y) {
+                    if (far.block_at(x, y, z) != cyane::world::kStateAir) {
+                        ++solid;
+                        break;
+                    }
+                }
+            }
+        }
+        found_void = solid == 0;
+    }
+    CYANE_CHECK(found_void);
+}
