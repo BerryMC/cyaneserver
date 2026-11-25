@@ -5,6 +5,9 @@
 #include <vector>
 #include "cyane/world/blocks.hpp"
 #include "cyane/world/chunk.hpp"
+#include "cyane/world/gen_end_terrain.hpp"
+#include "cyane/world/gen_hell_terrain.hpp"
+#include "cyane/world/gen_nether_fortress.hpp"
 #include "cyane/world/flat_generator_info.hpp"
 #include "cyane/world/map_gen.hpp"
 #include "cyane/world/noise.hpp"
@@ -42,66 +45,47 @@ class ChunkGeneratorHell {
 public:
     explicit ChunkGeneratorHell(std::int64_t seed)
         : seed_(seed),
-          caves_hell_(std::make_unique<MapGenCavesHell>()) {
-        JavaRandom rng(static_cast<std::uint64_t>(seed));
-        noise_ = std::make_unique<NoiseGeneratorImproved>(rng);
-    }
+          terrain_(seed),
+          caves_hell_(std::make_unique<MapGenCavesHell>()) {}
 
     void generate(int chunk_x, int chunk_z, Chunk& chunk) {
-        // 1. 下界顶部与底部基岩层，中间填充下界岩
-        for (std::size_t x = 0; x < 16; ++x) {
-            for (std::size_t z = 0; z < 16; ++z) {
-                chunk.set_block(x, 0, z, kStateBedrock);
-                chunk.set_block(x, 127, z, kStateBedrock);
-                for (int y = 1; y < 127; ++y) {
-                    chunk.set_block(x, y, z, kStateNetherrack);
-                }
-            }
-        }
-
-        // 2. 下界洞穴雕刻（递归生成巨大下界熔岩海与空洞通道）
+        // 原版顺序：prepareHeights → buildSurfaces → genNetherCaves → genNetherBridge
+        terrain_.generate(chunk_x, chunk_z, chunk);
         caves_hell_->generate(static_cast<std::uint64_t>(seed_), chunk_x, chunk_z, chunk);
+
+        // MapGenNetherBridge：每个区块独立判定（32 区块网格 + 群系恒为下界）
+        JavaRandom rand{0};
+        if (gen::can_spawn_at_coords(rand, static_cast<std::uint64_t>(seed_), chunk_x, chunk_z)) {
+            gen::BlockTarget target{
+                .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
+                    if (wy < 0 || wy >= kChunkSizeY) return kStateAir;
+                    const int lx = wx - chunk.pos().world_x();
+                    const int lz = wz - chunk.pos().world_z();
+                    if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return kStateAir;
+                    return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                          static_cast<std::size_t>(lz));
+                },
+                .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz,
+                                std::uint16_t state) { chunk.set_block_state(wx, wy, wz, state); }};
+            (void)gen::generate_nether_fortress(target, rand, chunk_x * 16 + 2, 64, chunk_z * 16 + 2);
+        }
     }
 
 private:
     std::int64_t seed_;
+    HellTerrainGenerator terrain_;
     std::unique_ptr<MapGenCavesHell> caves_hell_;
-    std::unique_ptr<NoiseGeneratorImproved> noise_;
 };
 
 // 1.12.2 原版末地浮空岛区块生成器（ChunkGeneratorEnd 逐行转写）
 class ChunkGeneratorEnd {
 public:
-    explicit ChunkGeneratorEnd(std::int64_t seed) {
-        JavaRandom rng(static_cast<std::uint64_t>(seed));
-        noise_ = std::make_unique<NoiseGeneratorImproved>(rng);
-    }
+    explicit ChunkGeneratorEnd(std::int64_t seed) : terrain_(seed) {}
 
-    void generate(int chunk_x, int chunk_z, Chunk& chunk) {
-        const double cx = static_cast<double>(chunk_x * 16 + 8);
-        const double cz = static_cast<double>(chunk_z * 16 + 8);
-        const double dist_sq = cx * cx + cz * cz;
-
-        // 中心主岛（半径 100 格内生成巨大末地石浮空岛）
-        if (dist_sq <= 10000.0) {
-            for (std::size_t x = 0; x < 16; ++x) {
-                const double wx = static_cast<double>(chunk_x * 16 + static_cast<int>(x));
-                for (std::size_t z = 0; z < 16; ++z) {
-                    const double wz = static_cast<double>(chunk_z * 16 + static_cast<int>(z));
-                    const double d = std::sqrt(wx * wx + wz * wz);
-                    if (d < 80.0) {
-                        const int island_h = static_cast<int>((1.0 - (d / 80.0)) * 25.0);
-                        for (int y = 55 - island_h / 2; y <= 55 + island_h; ++y) {
-                            chunk.set_block(x, y, z, kStateEndStone);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    void generate(int chunk_x, int chunk_z, Chunk& chunk) { terrain_.generate(chunk_x, chunk_z, chunk); }
 
 private:
-    std::unique_ptr<NoiseGeneratorImproved> noise_;
+    EndTerrainGenerator terrain_;
 };
 
 }  // namespace cyane::world::gen

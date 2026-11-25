@@ -290,5 +290,15 @@ Rotation.values() 选朝向，50% 概率接 i = nextInt(8)+4 段 middle 纵向�
 GenLayer 链（实测 9ms/点，41 万次采样会让测试挂住）。现在用
 `BiomeChain::biome_area()` 一次取回整块区域，调用方传 `AreaSampler`。
 
-**仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
+**下界与末地地形已改为原版实现**：
+- `gen_hell_terrain.hpp`：7 个 `NoiseGeneratorOctaves`（16/16/8/4/4/10/16，构造顺序照抄）、
+  `getHeights` 的 `cos(k*PI*6/17)*2` 密度曲线、`prepareHeights` 的四级插值、
+  `buildSurfaces` 的表层与基岩分布；实测 0.71 ms/chunk
+- `gen_end_terrain.hpp`：`NoiseGeneratorSimplex` 私有副本、`getIslandHeightValue`、
+  3×33×3 高度场与三线性插值；子代理用 JDK 编译原版噪声类做 oracle，
+  120 组 (seed, chunk) 逐方块 bit-identical
+- 下界要塞已接进 `ChunkGeneratorHell`（prepareHeights → buildSurfaces → caves → bridge）
+
+**仍未实现**：末地城的接入（缺 `getYPosForStructure` 的岛屿高度采样）、
+各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

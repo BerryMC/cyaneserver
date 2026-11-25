@@ -11,6 +11,10 @@
 #include "cyane/game/server.hpp"
 #include "cyane/proto/frame.hpp"
 #include "cyane/proto/packet_ids.hpp"
+#include <atomic>
+#include <filesystem>
+#include <format>
+#include <unistd.h>
 #include "test_framework.hpp"
 #include "test_net_client.hpp"
 
@@ -46,11 +50,19 @@ private:
 };
 
 [[nodiscard]] std::unique_ptr<TestServer> make_server(std::string_view extra = {}) {
+    // 每个 server 用独立世界目录：避免测试之间通过 world/level.dat 互相污染
+    static std::atomic<int> counter{0};
+    const auto dir = std::filesystem::temp_directory_path() /
+                     std::format("cyane-ping-{}-{}", ::getpid(), counter.fetch_add(1));
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
     const std::string text = std::string{
                                  "[network]\nbind = \"127.0.0.1\"\nport = 0\nio_threads = 1\nmotd = "
                                  "\"IntegrationTest\"\n"} +
                              std::string{extra} +
-                             "[server]\ntick_rate = 100\nmax_players = 12\nworker_threads = 1\n[log]\nfile = \"\"\n";
+                             std::format("[server]\ntick_rate = 100\nmax_players = 12\n"
+                                         "worker_threads = 1\nworld_dir = \"{}\"\n"
+                                         "[log]\nfile = \"\"\n", dir.string());
     auto config = cyane::Config::parse(text);
     if (!config) {
         return nullptr;
