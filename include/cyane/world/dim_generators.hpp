@@ -5,6 +5,7 @@
 #include <vector>
 #include "cyane/world/blocks.hpp"
 #include "cyane/world/chunk.hpp"
+#include "cyane/world/gen_end_podium.hpp"
 #include "cyane/world/gen_end_placement.hpp"
 #include "cyane/world/gen_end_terrain.hpp"
 #include "cyane/world/gen_hell_terrain.hpp"
@@ -90,6 +91,26 @@ public:
 
     void generate(int chunk_x, int chunk_z, Chunk& chunk) {
         terrain_.generate(chunk_x, chunk_z, chunk);
+
+        // WorldGenEndPodium：末地中央基座（未击杀末影龙时不激活返回门）
+        if (chunk_x >= -1 && chunk_x <= 0 && chunk_z >= -1 && chunk_z <= 0) {
+            const auto origin_x = chunk.pos().world_x();
+            const auto origin_z = chunk.pos().world_z();
+            gen::BlockTarget podium_target{
+                .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
+                    if (wy < 0 || wy >= kChunkSizeY) return kStateAir;
+                    const int lx = wx - chunk.pos().world_x();
+                    const int lz = wz - chunk.pos().world_z();
+                    if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return kStateAir;
+                    return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                          static_cast<std::size_t>(lz));
+                },
+                .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz,
+                                std::uint16_t state) { chunk.set_block_state(wx, wy, wz, state); }};
+            (void)origin_x;
+            (void)origin_z;
+            (void)gen::generate_end_podium(podium_target, 0, 64, 0, false);
+        }
 
         // MapGenEndCity：20 区块网格 + 岛屿判定 + y >= 60
         const auto y = end_placement::city_start_y(

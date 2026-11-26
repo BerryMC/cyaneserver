@@ -3055,8 +3055,8 @@ CYANE_TEST(world_end_dimension_generates_islands) {
     CYANE_CHECK(end.is_end());
     CYANE_CHECK(!end.is_hell());
 
-    const auto chunk = end.chunk_at(cyane::world::ChunkPos{0, 0});
-    // 末地：中心岛只有末地石，没有基岩
+    // 中心岛本身只有末地石（基座只在 (0,64,0) 附近，另测）
+    const auto chunk = end.chunk_at(cyane::world::ChunkPos{1, 1});
     std::size_t end_stone = 0;
     for (std::size_t x = 0; x < 16; ++x) {
         for (std::size_t z = 0; z < 16; ++z) {
@@ -3070,6 +3070,16 @@ CYANE_TEST(world_end_dimension_generates_islands) {
         }
     }
     CYANE_CHECK(end_stone > 0);
+
+    // 中央基座（WorldGenEndPodium，半径 3.5，y 范围 [63, 96]）：
+    // 中心 4 格黑曜石柱（y=64..67）、顶面外圈黑曜石、柱顶以上清空
+    CYANE_CHECK_EQ(end.block_at(0, 64, 3), cyane::world::kStateBedrock);
+    CYANE_CHECK_EQ(end.block_at(3, 64, 0), cyane::world::kStateBedrock);
+    CYANE_CHECK_EQ(end.block_at(0, 64, 0), cyane::world::kStateBedrock);
+    CYANE_CHECK_EQ(end.block_at(0, 67, 0), cyane::world::kStateBedrock);
+    CYANE_CHECK_EQ(end.block_at(0, 68, 0), cyane::world::kStateAir);
+    // 基座正下方的内圈是末地石（y=63，dist 1）
+    CYANE_CHECK_EQ(end.block_at(0, 63, 0), cyane::world::kStateBedrock);
 
     // 外岛是稀疏的：扫若干远处区块，至少要有一个是纯空气
     bool found_void = false;
@@ -3089,4 +3099,22 @@ CYANE_TEST(world_end_dimension_generates_islands) {
         found_void = solid == 0;
     }
     CYANE_CHECK(found_void);
+}
+
+// 末影龙死亡后激活返回门：中央 2.5 格半径内变成末地传送门方块
+CYANE_TEST(nether_end_portal_activation_fills_end_portal_blocks) {
+    cyane::world::World end;
+    end.set_end_generator(4242);
+    // 未激活：中心是空气
+    CYANE_CHECK_EQ(end.block_at(1, 64, 1), cyane::world::kStateAir);
+
+    end.activate_end_exit_portal();
+
+    // 激活后中心区变成末地传送门(119)
+    CYANE_CHECK_EQ(end.block_at(1, 64, 1), cyane::world::kStateEndPortal);
+    CYANE_CHECK_EQ(end.block_at(2, 64, 0), cyane::world::kStateEndPortal);
+    CYANE_CHECK_EQ(end.block_at(0, 64, 2), cyane::world::kStateEndPortal);
+    // 外圈仍是黑曜石，中心柱也仍是黑曜石
+    CYANE_CHECK_EQ(end.block_at(3, 64, 0), cyane::world::kStateBedrock);
+    CYANE_CHECK_EQ(end.block_at(0, 65, 0), cyane::world::kStateBedrock);
 }

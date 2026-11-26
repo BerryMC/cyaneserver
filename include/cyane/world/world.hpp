@@ -16,6 +16,7 @@
 #include "cyane/world/chunk_codec.hpp"
 #include "cyane/world/chunk_generator.hpp"
 #include "cyane/world/dim_generators.hpp"
+#include "cyane/world/gen_end_podium.hpp"
 
 namespace cyane::world {
 
@@ -102,6 +103,18 @@ public:
     }
 
     void set_end_structure_dir(std::filesystem::path dir) { end_structure_dir_ = std::move(dir); }
+
+    // 末影龙死亡后激活返回门：把中央基座重刷为激活态（WorldGenEndPodium(active=true)）
+    void activate_end_exit_portal() {
+        gen::BlockTarget target{
+            .get = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
+                return block_at(wx, wy, wz);
+            },
+            .set = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
+                set_block(wx, wy, wz, state);
+            }};
+        (void)gen::generate_end_podium(target, 0, 64, 0, true);
+    }
 
     [[nodiscard]] bool is_hell() const noexcept { return hell_generator_ != nullptr; }
     [[nodiscard]] bool is_end() const noexcept { return end_generator_ != nullptr; }

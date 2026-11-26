@@ -334,8 +334,14 @@ WorldPersistence，`set_end_generator` 用末地地形 + 末地城；
 
 三个维度的 level.dat 都会各写一份（Spigot 每个世界目录都有独立的 level.dat）。
 
-**仍未实现（传送门的剩余部分）**：`Teleporter.destinationCoordinateCache`、
-末地返回主世界的出生点逻辑、末地龙与返回传送门。
+**末地中央基座与返回门已实现**（`gen_end_podium.hpp`）：
+`WorldGenEndPodium` 逐行转写（半径 3.5 的黑曜石/末地石台阶、中心 4 格黑曜石柱、
+四根朝向火把、`activePortal` 时中心填末地传送门方块）。
+末地 chunk (0,0) 附近生成时以 `active=false` 落地；`World::activate_end_exit_portal()`
+重刷为激活态（供末影龙死亡后调用）。走进末地传送门方块会回到主世界出生点。
+
+**仍未实现**：末影龙本体（AI 阶段、末地水晶、Boss 血条、死亡序列）、
+`Teleporter.destinationCoordinateCache`。
 
 **仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

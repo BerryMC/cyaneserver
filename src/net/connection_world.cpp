@@ -774,7 +774,12 @@ bool cyane::net::Connection::travel_through_portal(std::int16_t portal_id) {
         }};
 
     world::gen::portal::PortalTarget entry{};
-    if (to_end) {
+    if (portal_id == kEndPortalId && dimension_ == 1) {
+        // 末地返回主世界：落点是世界出生点（原版回 respawn point）
+        entry = {static_cast<std::int32_t>(context_.spawn_x),
+                 static_cast<std::int32_t>(context_.spawn_y),
+                 static_cast<std::int32_t>(context_.spawn_z)};
+    } else if (to_end) {
         // 原版 Teleporter.placeInPortal 的末地分支：固定落点 + 5×5 黑曜石平台
         const auto i = static_cast<std::int32_t>(std::floor(player_pos_.x));
         const auto j = static_cast<std::int32_t>(std::floor(player_pos_.y)) - 1;
