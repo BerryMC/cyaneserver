@@ -6,6 +6,8 @@
 #include <random>
 
 #include "cyane/item/item_tools.hpp"
+#include "cyane/proto/packet_ids.hpp"
+#include "cyane/world/dragon.hpp"
 #include "cyane/world/mob_types.hpp"
 #include "cyane/world/pathfinding.hpp"
 
@@ -122,6 +124,53 @@ void MobManager::spawn_passive(std::size_t count, world::World& world, double ce
 std::uint32_t MobManager::spawn(std::int32_t type, double x, double y, double z, float yaw) {
     std::lock_guard<std::mutex> lock{mutex_};
     return spawn_locked(type, x, y, z, yaw);
+}
+
+std::uint32_t MobManager::spawn_dragon(double x, double y, double z, float yaw) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    // 移除旧龙（重刷/世界重建）
+    if (dragon_id_ != 0) {
+        (void)remove_locked(dragon_id_);
+    }
+    world::dragon::Dragon d;
+    d.x = x;
+    d.y = y;
+    d.z = z;
+    d.yaw = yaw;
+    d.phase = world::dragon::Phase::holding_pattern;
+    d.state.current_path = world::dragon::DragonPath{};
+    d.state.has_target_location = false;
+    dragon_ = d;
+    dragon_id_ = entity::allocate_entity_id();
+    // 客户端按 getParts() 顺序把部件 id 平移到 packetId 之后，必须连续
+    for (auto& part : dragon_part_ids_) {
+        part = entity::allocate_entity_id();
+    }
+    Mob mob;
+    mob.entity_id = dragon_id_;
+    mob.type = 63;
+    mob.pos = entity::Position{x, y, z, yaw, 0.0f};
+    mob.health = world::dragon::kMaxHealth;
+    mobs_.push_back(std::move(mob));
+    return dragon_id_;
+}
+
+world::dragon::DragonHurt MobManager::damage_dragon(bool head_part, bool from_arrow,
+                                                    bool from_player, float damage) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    if (!dragon_) {
+        return {};
+    }
+    return world::dragon::apply_part_damage(*dragon_, head_part, from_arrow, from_player, damage);
+}
+
+void MobManager::kill_dragon() {
+    std::lock_guard<std::mutex> lock{mutex_};
+    if (!dragon_ || dragon_->phase == world::dragon::Phase::dying) {
+        return;
+    }
+    dragon_->health = 0.0f;
+    world::dragon::set_phase(*dragon_, world::dragon::Phase::dying);
 }
 
 std::uint32_t MobManager::spawn_locked(std::int32_t type, double x, double y, double z, float yaw) {
@@ -308,12 +357,109 @@ bool MobManager::interact(std::uint32_t id, std::int16_t held_item_id,
     return false;
 }
 
+// EntityDragon.onLivingUpdate（服务端）+ DragonFightManager 的死亡处理
+void MobManager::tick_dragon_locked(world::World& world,
+                                    std::span<const PlayerSnapshot> players,
+                                    MobTickResult& result) {
+    if (!dragon_) {
+        return;
+    }
+    auto& d = *dragon_;
+    result.dragon_present = true;
+    result.dragon_health = d.health;
+
+    // 死亡序列：onDeathUpdate（200 tick），期间逐段掉经验，结束时通知 Server
+    if (d.phase == world::dragon::Phase::dying) {
+        const int xp = world::dragon::update_death(d, true, dragon_previously_killed_);
+        if (xp > 0) {
+            result.dragon_experience += xp;
+        }
+        // 死亡过程中持续缓慢上升并自转（move(0, 0.1, 0) + yaw += 20）
+        d.y += 0.10000000149011612;
+        d.yaw += 20.0f;
+        if (d.death_ticks >= world::dragon::kDeathTicks) {
+            result.dragon_died = true;
+            dragon_previously_killed_ = true;
+            dragon_killed_ = true;
+            const std::uint32_t id = dragon_id_;
+            result.deaths.push_back(MobDeath{id, 63, d.x, d.y, d.z, true});
+            dragon_.reset();
+            dragon_id_ = 0;
+        }
+        return;
+    }
+
+    // 咆哮计时（EntityDragon.growlTime）：非静止阶段每 200+rand(200) tick 一次
+    if (!world::dragon::is_stationary(d.phase)) {
+        if (--d.growl_time < 0) {
+            result.sounds.push_back(MobSound{dragon_id_, 191 /* entity.enderdragon.growl */, d.x,
+                                             d.y, d.z});
+            d.growl_time = 200 + rand_ticks(0, 199);
+        }
+    }
+
+    // 环形缓冲（尾/颈的拖尾动画用）
+    if (d.ring_buffer_index < 0) {
+        for (auto& slot : d.ring_buffer) {
+            slot[0] = static_cast<double>(d.yaw);
+            slot[1] = d.y;
+            slot[2] = 0.0;
+        }
+    }
+    if (++d.ring_buffer_index == 64) {
+        d.ring_buffer_index = 0;
+    }
+    d.ring_buffer[static_cast<std::size_t>(d.ring_buffer_index)][0] = static_cast<double>(d.yaw);
+    d.ring_buffer[static_cast<std::size_t>(d.ring_buffer_index)][1] = d.y;
+
+    std::vector<world::dragon::PlayerRef> refs;
+    refs.reserve(players.size());
+    for (const auto& p : players) {
+        refs.push_back(world::dragon::PlayerRef{p.entity_id, p.x, p.y, p.z, p.game_mode == 3});
+    }
+
+    const auto ground = [&world](std::int32_t bx, std::int32_t bz) {
+        return world.surface_y(bx, bz) - 1;
+    };
+    world::dragon::DragonEvents events;
+    static thread_local world::gen::JavaRandom dragon_rand{std::random_device{}()};
+    world::dragon::update_phase(d, dragon_rand, 0 /* 水晶数：未实现水晶 */, 64, ground, refs,
+                                events);
+    world::dragon::apply_movement(d, events);
+
+    if (events.fireball) {
+        result.dragon.push_back(DragonEvent{dragon_id_, true, events.fireball_x, events.fireball_y,
+                                            events.fireball_z, events.fireball_dx, events.fireball_dy,
+                                            events.fireball_dz, false, 0.0, 0.0, 0.0});
+    }
+    if (events.flame_cloud) {
+        result.dragon.push_back(DragonEvent{dragon_id_, false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, true,
+                                            events.cloud_x, events.cloud_y, events.cloud_z});
+    }
+
+    // 同步 Mob 记录（位置/血量），供快照与渲染使用
+    for (auto& mob : mobs_) {
+        if (mob.entity_id == dragon_id_) {
+            mob.pos.x = d.x;
+            mob.pos.y = d.y;
+            mob.pos.z = d.z;
+            mob.pos.yaw = d.yaw;
+            mob.health = d.health;
+            break;
+        }
+    }
+}
+
 MobTickResult MobManager::tick(world::World& world, std::span<const PlayerSnapshot> players,
                                bool daytime) {
     MobTickResult result;
     std::lock_guard<std::mutex> lock{mutex_};
     std::vector<std::uint32_t> to_remove;
     for (auto& mob : mobs_) {
+        // 末影龙走 tick_dragon_locked（飞行 AI + 阶段机），不参与地面生物循环
+        if (mob.type == 63) {
+            continue;
+        }
         // 掉入虚空致死（vanilla Entity.onUpdate：posY < -64.0 → outOfWorld 伤害/kill）
         if (mob.pos.y < -64.0) {
             result.deaths.push_back(
@@ -1143,6 +1289,8 @@ MobTickResult MobManager::tick(world::World& world, std::span<const PlayerSnapsh
     if (mob_spawning_enabled_) {
         spawn_cycle(world, players, daytime, result);
     }
+
+    tick_dragon_locked(world, players, result);
 
     return result;
 }

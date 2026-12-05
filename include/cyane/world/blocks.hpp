@@ -64,6 +64,7 @@ inline constexpr std::uint16_t kStateMycelium = 110 << 4;
 inline constexpr std::uint16_t kStateWaterlily = 111 << 4;
 inline constexpr std::uint16_t kStateEndPortal = 119 << 4;
 inline constexpr std::uint16_t kStateEndStone = 121 << 4;
+inline constexpr std::uint16_t kStateDragonEgg = 122 << 4;
 inline constexpr std::uint16_t kStatePackedIce = 174 << 4; // 浮冰
 inline constexpr std::uint16_t kStateEndGateway = 209 << 4;
 inline constexpr std::uint16_t kStateAcaciaLeaves = 161 << 4;

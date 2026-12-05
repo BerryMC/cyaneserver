@@ -26,6 +26,8 @@
 #include "cyane/net/item_drop.hpp"
 #include "cyane/game/status.hpp"
 #include "cyane/net/net_service.hpp"
+#include "cyane/world/boss_info.hpp"
+#include "cyane/world/dragon.hpp"
 #include "cyane/world/world.hpp"
 
 namespace cyane {
@@ -153,6 +155,8 @@ private:
     world::gen::JavaRandom weather_rand_{0};
 
     void tick();
+    // 末地龙战：tick 末影龙 + 血条 + 死亡后激活返回门
+    void tick_end_dragon();
     // World.updateWeatherBody + WorldServer.updateWeather
     void update_weather();
     // 苦力怕爆炸：范围伤害（玩家+生物）+ 破坏方块（含掉落）+ 音效/Explosion 包
@@ -198,6 +202,13 @@ private:
     std::unique_ptr<world::CraftingTableStore> end_crafting_tables_;
     std::unique_ptr<game::WorldPersistence> end_persistence_;
     std::unique_ptr<game::WorldPersistence> persistence_;
+    // 末地龙战状态（DragonFightManager 的服务端等价物）
+    world::BossInfoServer dragon_boss_{0, "Ender Dragon", world::BossColor::Pink,
+                                       world::BossOverlay::Progress};
+    std::unordered_set<std::uint32_t> dragon_bar_players_;
+    bool dragon_bar_visible_{false};
+    bool end_podium_egg_placed_{false};
+    std::unique_ptr<net::XPOrbManager> end_xp_orb_manager_;
     world::storage::SaveHandler save_handler_;
     world::storage::WorldInfo world_info_;
     std::unique_ptr<net::NetService> network_;

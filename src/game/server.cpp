@@ -11,6 +11,7 @@
 #include "cyane/core/log.hpp"
 #include "cyane/crypto/digest.hpp"
 #include "cyane/generated/registry_meta.hpp"
+#include "cyane/net/boss_bar.hpp"
 #include "cyane/net/packet_writers.hpp"
 #include "cyane/proto/json.hpp"
 #include "cyane/proto/packet_ids.hpp"
@@ -330,6 +331,7 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     server->end_furnaces_ = std::make_unique<net::FurnaceStore>();
     server->end_item_drops_ = std::make_unique<net::ItemDropManager>();
     server->end_mobs_ = std::make_unique<net::MobManager>();
+    server->end_xp_orb_manager_ = std::make_unique<net::XPOrbManager>();
     server->end_crafting_tables_ = std::make_unique<world::CraftingTableStore>();
     context.tick_stats = &server->stats_;
     context.view_distance = server->config_.view_distance;
@@ -388,6 +390,11 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         log::warn("world load failed: {}", loaded.error().message);
     } else if (*loaded > 0) {
         log::info("loaded {} chunks from {}", *loaded, server->config_.world_dir);
+    }
+
+    // 末地龙战：未击杀过时在 (0,128,0) 生成末影龙（DragonFightManager.createNewDragon）
+    if (!server->end_mobs_->has_dragon()) {
+        server->end_mobs_->spawn_dragon(0.0, 128.0, 0.0, 0.0f);
     }
 
     // 末地存档：<world_dir>_the_end
@@ -762,6 +769,10 @@ void Server::tick() {
             hub_->send_to(collected.player_entity_id, proto::play_cb::kCollectItem, collect.data());
         }
     }
+    // 末地维度：龙战 tick + 血条
+    if (end_mobs_ != nullptr && end_world_ != nullptr && hub_ != nullptr) {
+        tick_end_dragon();
+    }
     if (mobs_ != nullptr) {
         const std::int32_t radius = std::clamp(config_.view_distance, 2, 8);
         // 目标选择用玩家快照（本 tick 取一次，避免每个生物各扫一遍）
@@ -998,6 +1009,147 @@ void Server::tick() {
                                      destroy.data());
             }
         }
+    }
+}
+
+namespace {
+// BossBar 的 UUID：末影龙固定一个（客户端只按 UUID 去重）
+constexpr std::array<std::uint8_t, 16> kDragonBossUuid{
+    0x2c, 0x11, 0x5f, 0x4a, 0x9b, 0x6e, 0x4c, 0x1d,
+    0x8a, 0x33, 0x0e, 0x7c, 0xd5, 0x92, 0x6b, 0x01};
+}  // namespace
+
+void Server::tick_end_dragon() {
+    const auto players = hub_->others(net::kNoExclude);
+    const auto events = end_mobs_->tick(*end_world_, players, false);
+    if (!events.dragon_present) {
+        // 血条对所有玩家隐藏（dragonKilled）
+        if (dragon_bar_visible_) {
+            ByteWriter remove;
+            net::writers::write_boss_bar(remove, kDragonBossUuid,
+                                         net::writers::BossBarOperation::remove, dragon_boss_);
+            hub_->broadcast_all(proto::play_cb::kBossBar, remove.data());
+            dragon_bar_visible_ = false;
+            dragon_bar_players_.clear();
+        }
+        return;
+    }
+
+    // 血条：首次出现或玩家集合变化时发 ADD
+    dragon_boss_.set_percent(events.dragon_health / world::dragon::kMaxHealth);
+    std::unordered_set<std::uint32_t> in_end;
+    for (const auto& p : players) {
+        in_end.insert(p.entity_id);
+    }
+    bool changed = false;
+    for (const auto id : in_end) {
+        if (!dragon_bar_players_.contains(id)) {
+            changed = true;
+            break;
+        }
+    }
+    if (!changed) {
+        for (const auto id : dragon_bar_players_) {
+            if (!in_end.contains(id)) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (changed || !dragon_bar_visible_) {
+        // 移除已离开末地的玩家
+        for (const auto id : dragon_bar_players_) {
+            if (!in_end.contains(id)) {
+                ByteWriter remove;
+                net::writers::write_boss_bar(remove, kDragonBossUuid,
+                                             net::writers::BossBarOperation::remove, dragon_boss_);
+                hub_->send_to(id, proto::play_cb::kBossBar, remove.data());
+            }
+        }
+        for (const auto id : in_end) {
+            if (!dragon_bar_players_.contains(id)) {
+                ByteWriter add;
+                net::writers::write_boss_bar(add, kDragonBossUuid,
+                                             net::writers::BossBarOperation::add, dragon_boss_);
+                hub_->send_to(id, proto::play_cb::kBossBar, add.data());
+            }
+        }
+        dragon_bar_players_ = in_end;
+        dragon_bar_visible_ = true;
+    } else {
+        ByteWriter pct;
+        net::writers::write_boss_bar(pct, kDragonBossUuid,
+                                     net::writers::BossBarOperation::update_pct, dragon_boss_);
+        for (const auto id : dragon_bar_players_) {
+            hub_->send_to(id, proto::play_cb::kBossBar, pct.data());
+        }
+    }
+
+    // 位置同步 + 阶段 metadata（DataWatcher PHASE，客户端据此切换部件动画）
+    for (const auto& mob : end_mobs_->snapshot()) {
+        if (mob.type != 63) {
+            continue;
+        }
+        ByteWriter tp;
+        net::writers::write_entity_teleport(tp, mob.entity_id, mob.pos.x, mob.pos.y, mob.pos.z,
+                                            mob.pos.yaw, 0.0f, true);
+        hub_->broadcast_all(proto::play_cb::kEntityTeleport, tp.data());
+        const auto dragon = end_mobs_->dragon_snapshot();
+        if (dragon) {
+            ByteWriter meta;
+            meta.varint(static_cast<std::int32_t>(mob.entity_id));
+            meta.u8(12);  // EntityDragon.PHASE
+            meta.varint(1);
+            meta.varint(static_cast<std::int32_t>(dragon->phase));
+            meta.u8(0xFF);
+            hub_->broadcast_all(proto::play_cb::kEntityMetadata, meta.data());
+        }
+    }
+
+    // 咆哮等音效
+    for (const auto& snd : events.sounds) {
+        ByteWriter sound;
+        net::writers::write_named_sound(sound, snd.sound_id, proto::sound_category::kHostile,
+                                        static_cast<std::int32_t>(snd.x),
+                                        static_cast<std::int32_t>(snd.y),
+                                        static_cast<std::int32_t>(snd.z), 2.5f, 1.0f);
+        hub_->broadcast_all(proto::play_cb::kSoundEffect, sound.data());
+    }
+
+    // 龙息弹 / 龙息云（未实现投射物实体，只播音效占位）
+    for (const auto& ev : events.dragon) {
+        if (ev.fireball) {
+            ByteWriter sound;
+            net::writers::write_named_sound(sound, 193 /* entity.enderdragon.shoot */,
+                                            proto::sound_category::kHostile,
+                                            static_cast<std::int32_t>(ev.fireball_x),
+                                            static_cast<std::int32_t>(ev.fireball_y),
+                                            static_cast<std::int32_t>(ev.fireball_z), 2.5f, 1.0f);
+            hub_->broadcast_all(proto::play_cb::kSoundEffect, sound.data());
+        }
+    }
+
+    // 死亡序列结束：激活返回门 + 放龙蛋（DragonFightManager.processDragonDeath）
+    if (events.dragon_died) {
+        end_world_->activate_end_exit_portal();
+        if (!end_podium_egg_placed_) {
+            end_world_->set_block(world::dragon::kPodiumX, world::dragon::kPodiumY + 4,
+                                  world::dragon::kPodiumZ, world::kStateDragonEgg);
+            end_podium_egg_placed_ = true;
+        }
+        ByteWriter destroy;
+        const std::uint32_t ids[] = {end_mobs_->dragon_id()};
+        net::writers::write_destroy_entities(destroy, ids);
+        hub_->broadcast_all(proto::play_cb::kDestroyEntities, destroy.data());
+        log::info("ender dragon killed: exit portal activated");
+    }
+
+    if (events.dragon_experience > 0 && end_xp_orb_manager_ != nullptr) {
+        const auto dragon = end_mobs_->dragon_snapshot();
+        const double x = dragon ? dragon->x : 0.0;
+        const double y = dragon ? dragon->y : 64.0;
+        const double z = dragon ? dragon->z : 0.0;
+        end_xp_orb_manager_->spawn(x, y, z, events.dragon_experience);
     }
 }
 

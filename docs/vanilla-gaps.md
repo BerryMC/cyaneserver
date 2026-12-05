@@ -340,8 +340,18 @@ WorldPersistence，`set_end_generator` 用末地地形 + 末地城；
 末地 chunk (0,0) 附近生成时以 `active=false` 落地；`World::activate_end_exit_portal()`
 重刷为激活态（供末影龙死亡后调用）。走进末地传送门方块会回到主世界出生点。
 
-**仍未实现**：末影龙本体（AI 阶段、末地水晶、Boss 血条、死亡序列）、
-`Teleporter.destinationCoordinateCache`。
+**末影龙已实现**（`world/dragon.hpp` + `net/boss_bar.hpp`）：
+- `PhaseList` 11 个阶段的 `doLocalUpdate`（盘旋/俯冲/降落/起飞/栖息扫描/攻击/喷火/冲锋/垂死/悬停）
+- `initPathPoints` 三圈 24 个盘旋点 + `neighbors` 位图 + A* `findPath`（PathHeap）
+- 飞行移动逐行对应 `onLivingUpdate`（爬升钳制、转向限速、速度阻尼）
+- 伤害规则：非头部 /4+min(d,1)；静止阶段箭矢 0 伤害；致死锁 1 血进 DYING；
+  静止累计受伤超 25% 起飞
+- 死亡序列 200 tick，经验总和恰为原版的 `i`（首杀 12000 / 复杀 500）
+- Boss 血条（`SPacketUpdateBossInfo` 六种操作 + 标志位）
+- 末地生成时自动在 (0,128,0) 放龙；击杀后激活返回门并放龙蛋
+
+**仍未实现**：末地水晶（治疗光束/爆炸）、龙息弹与龙息云实体（只播音效占位）、
+`Teleporter.destinationCoordinateCache`、末地折跃门。
 
 **仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

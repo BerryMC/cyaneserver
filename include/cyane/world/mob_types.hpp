@@ -118,6 +118,12 @@ struct MobType {
                            .talk_interval = 80,
                            .xp_value = 1,
                            .drops = {{{334, 0, 0, 2}, {363, 0, 1, 3}, {}, {}}}};
+        case 63:  // 末影龙（EntityDragon：200 血、16×8、不走地面 AI）
+            return MobType{.type = 63, .name = "ender_dragon", .nbt_id = "minecraft:ender_dragon",
+                           .width = 16.0f, .height = 8.0f, .health = 200.0f, .speed = 0.0f,
+                           .follow_range = 128.0f, .attack_range = 6.0f, .hostile = true,
+                           .ambient_sound = 188, .hurt_sound = 192, .death_sound = 189,
+                           .talk_interval = 0, .xp_value = 0};
         case 93:  // 鸡
             return MobType{.type = 93, .name = "chicken", .nbt_id = "minecraft:chicken", .width = 0.4f,
                            .height = 0.7f, .health = 4.0f, .speed = 0.25f, .panic_scale = 1.4f,
@@ -157,6 +163,9 @@ struct MobType {
     }
     if (nbt_id == "minecraft:chicken") {
         return 93;
+    }
+    if (nbt_id == "minecraft:ender_dragon") {
+        return 63;
     }
     return std::nullopt;
 }

@@ -50,8 +50,17 @@ inline constexpr std::uint8_t kGlowing = 1U << 6;
 // PacketPlayOutNamedSoundEffect 的 SoundCategory 序数（EnumSoundCategory 声明顺序）
 // SoundCategory 序号（EntityPlayer.getSoundCategory() = PLAYERS）
 namespace sound_category {
+// 1.12.2 SPacketSoundEffect 的 SoundCategory 序号
+inline constexpr std::int32_t kMaster = 0;
+inline constexpr std::int32_t kMusic = 1;
+inline constexpr std::int32_t kRecords = 2;
+inline constexpr std::int32_t kWeather = 3;
 inline constexpr std::int32_t kBlocks = 4;
-inline constexpr std::int32_t kPlayers = 0;
+inline constexpr std::int32_t kHostile = 5;
+inline constexpr std::int32_t kNeutral = 6;
+inline constexpr std::int32_t kPlayers = 7;
+inline constexpr std::int32_t kAmbient = 8;
+inline constexpr std::int32_t kVoice = 9;
 }
 
 // PacketPlayOutAbilities 的 flags 位

@@ -11,6 +11,7 @@
 #include "cyane/entity/player_manager.hpp"
 #include "cyane/item/item_stack.hpp"
 #include "cyane/net/player_hub.hpp"
+#include "cyane/world/dragon.hpp"
 #include "cyane/world/mob_types.hpp"
 #include "cyane/world/pathfinding.hpp"
 #include "cyane/world/physics.hpp"
@@ -139,6 +140,22 @@ struct MobState {
     float health{20.0f};
 };
 
+// 末影龙事件：Server 据此生成龙息弹/龙息云、播咆哮、更新血条
+struct DragonEvent {
+    std::uint32_t entity_id{0};
+    bool fireball{false};
+    double fireball_x{0.0};
+    double fireball_y{0.0};
+    double fireball_z{0.0};
+    double fireball_dx{0.0};
+    double fireball_dy{0.0};
+    double fireball_dz{0.0};
+    bool flame_cloud{false};
+    double cloud_x{0.0};
+    double cloud_y{0.0};
+    double cloud_z{0.0};
+};
+
 // 本 tick 的事件：由 Server 落地成广播/伤害/掉落（MobManager 不依赖连接与邮箱）
 struct MobMove {
     std::uint32_t entity_id{0};
@@ -197,6 +214,11 @@ struct MobTickResult {
     std::vector<MobDraw> draws;            // 骷髎举弓/收弓
     std::vector<MobSound> sounds;          // 环境音、伤害音等
     std::vector<MobSpawn> spawns;          // 自然刷怪
+    std::vector<DragonEvent> dragon;       // 末影龙事件
+    bool dragon_died{false};               // 本 tick 末影龙死亡序列结束（需激活返回门）
+    int dragon_experience{0};              // 本 tick 应掉落的经验
+    float dragon_health{0.0f};             // 当前血量（Server 据此更新血条）
+    bool dragon_present{false};
 };
 
 // 受伤结果：是否命中、是否致死、剩余血量
@@ -239,6 +261,31 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return mobs_;
     }
+
+    // 生成末影龙：实体 id 之后紧跟 8 个部件 id（客户端按 getParts() 顺序平移）
+    std::uint32_t spawn_dragon(double x, double y, double z, float yaw);
+
+    [[nodiscard]] bool has_dragon() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return dragon_.has_value();
+    }
+
+    [[nodiscard]] std::optional<world::dragon::Dragon> dragon_snapshot() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return dragon_;
+    }
+
+    [[nodiscard]] std::uint32_t dragon_id() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return dragon_id_;
+    }
+
+    // 末影龙受到攻击（part：0=头 1=颈 2=身体 3..5=尾 6..7=翼）
+    world::dragon::DragonHurt damage_dragon(bool head_part, bool from_arrow, bool from_player,
+                                            float damage);
+
+    // 击杀末影龙（/kill）：直接进入死亡序列
+    void kill_dragon();
 
     [[nodiscard]] std::optional<Mob> by_id(std::uint32_t id) const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -332,8 +379,18 @@ private:
     void spawn_cycle(world::World& world, std::span<const PlayerSnapshot> players,
                      bool daytime, MobTickResult& result);
 
+    // 末影龙 tick（doLocalUpdate + 移动 + 死亡序列）
+    void tick_dragon_locked(world::World& world, std::span<const PlayerSnapshot> players,
+                            MobTickResult& result);
+
     mutable std::mutex mutex_;
     std::vector<Mob> mobs_;
+    // 末影龙（本世界至多一只；龙不走地面 AI/寻路，单独存状态）
+    std::optional<world::dragon::Dragon> dragon_;
+    std::uint32_t dragon_id_{0};
+    std::array<std::uint32_t, 8> dragon_part_ids_{};
+    bool dragon_killed_{false};       // DragonFightManager.dragonKilled
+    bool dragon_previously_killed_{false};
 };
 
 }  // namespace cyane::net
