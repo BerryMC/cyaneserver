@@ -1,9 +1,12 @@
 #include <array>
+#include <map>
 #include <cmath>
 #include <vector>
 
 #include "cyane/net/mob_manager.hpp"
 #include "cyane/world/dragon.hpp"
+#include "cyane/world/end_crystal.hpp"
+#include "cyane/world/end_spikes.hpp"
 #include "cyane/world/world.hpp"
 #include "test_framework.hpp"
 
@@ -221,4 +224,183 @@ CYANE_TEST(mob_manager_dragon_lifecycle) {
     }
     CYANE_CHECK(died);
     CYANE_CHECK(!mobs.has_dragon());
+}
+
+// WorldGenSpikes：10 根黑曜石柱绕原点一圈，半径 2+l/3、高度 76+l*3
+CYANE_TEST(end_spikes_positions_match_vanilla) {
+    const auto spikes = world::gen::end_spikes_for_world(4242);
+    CYANE_CHECK_EQ(spikes.size(), std::size_t{10});
+
+    // 柱子都落在半径 42 的圆上（±1 的取整误差）
+    for (const auto& s : spikes) {
+        const double r = std::sqrt(static_cast<double>(s.center_x) * s.center_x +
+                                   static_cast<double>(s.center_z) * s.center_z);
+        CYANE_CHECK_NEAR(r, 42.0, 1.5);
+        // 半径 2..5（l=0..9 → 2+l/3）
+        CYANE_CHECK(s.radius >= 2 && s.radius <= 5);
+        // 高度 76..103（76+l*3）
+        CYANE_CHECK(s.height >= 76 && s.height <= 103);
+    }
+
+    // 同一 seed 必须可复现
+    const auto again = world::gen::end_spikes_for_world(4242);
+    for (std::size_t i = 0; i < spikes.size(); ++i) {
+        CYANE_CHECK_EQ(spikes[i].center_x, again[i].center_x);
+        CYANE_CHECK_EQ(spikes[i].height, again[i].height);
+        CYANE_CHECK_EQ(spikes[i].radius, again[i].radius);
+    }
+    // 换 seed 应当不同
+    const auto other = world::gen::end_spikes_for_world(777);
+    bool differs = false;
+    for (std::size_t i = 0; i < spikes.size(); ++i) {
+        if (spikes[i].height != other[i].height) {
+            differs = true;
+            break;
+        }
+    }
+    CYANE_CHECK(differs);
+}
+
+// 黑曜石柱：柱体是黑曜石、柱顶是基岩、水晶落在 height+1
+CYANE_TEST(end_spike_generation_shape) {
+    world::gen::EndSpike spike{0, 0, 2, 76, false};
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    world::gen::BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    world::gen::generate_end_spike(target, spike);
+
+    // 柱心是黑曜石，柱顶（height）是基岩
+    CYANE_CHECK_EQ(target.get(0, 0, 0), world::kStateObsidian);
+    CYANE_CHECK_EQ(target.get(0, 75, 0), world::kStateObsidian);
+    CYANE_CHECK_EQ(target.get(0, 76, 0), world::kStateBedrock);
+    // 柱顶之上是空气
+    CYANE_CHECK_EQ(target.get(0, 77, 0), world::kStateAir);
+    // 半径 2：水平距离 <= r²+1=5 的是黑曜石，(2,0) 距离²=4 在内，(3,0)=9 在外
+    CYANE_CHECK_EQ(target.get(2, 10, 0), world::kStateObsidian);
+    CYANE_CHECK_EQ(target.get(3, 10, 0), world::kStateAir);
+
+    // guarded 的柱子带铁栏杆笼
+    world::gen::EndSpike guarded{0, 0, 2, 76, true};
+    blocks.clear();
+    world::gen::generate_end_spike(target, guarded);
+    CYANE_CHECK_EQ(target.get(-2, 76, 0), world::kStateIronBars);
+    CYANE_CHECK_EQ(target.get(0, 79, 0), world::kStateIronBars);
+    CYANE_CHECK_EQ(target.get(0, 78, 0), world::kStateAir);  // 笼内是空的
+}
+
+// 末地折跃门：中心 end_gateway，四壁与上下是基岩
+CYANE_TEST(end_gateway_shape) {
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    world::gen::BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    world::gen::generate_end_gateway(target, 0, 75, 0);
+    CYANE_CHECK_EQ(target.get(0, 75, 0), world::kStateEndGateway);
+    CYANE_CHECK_EQ(target.get(1, 75, 0), world::kStateAir);    // 同层清空
+    CYANE_CHECK_EQ(target.get(1, 74, 0), world::kStateBedrock); // 上下四壁
+    CYANE_CHECK_EQ(target.get(0, 73, 0), world::kStateBedrock);
+    CYANE_CHECK_EQ(target.get(0, 77, 0), world::kStateBedrock);
+
+    // 序号 0 的网关在半径 96 处
+    const auto [gx, gz] = world::gen::end_gateway_position(0);
+    const double r = std::sqrt(static_cast<double>(gx) * gx + static_cast<double>(gz) * gz);
+    CYANE_CHECK_NEAR(r, 96.0, 1.5);
+}
+
+// 水晶：龙受伤时每 10 tick 回 1 血；治疗水晶被毁 → 头部吃 10 点爆炸伤害
+CYANE_TEST(crystal_heals_dragon_and_breaks) {
+    Dragon d;
+    d.x = 0.0;
+    d.y = 100.0;
+    d.z = 0.0;
+    d.health = 100.0f;
+    d.healing_crystal = 7;
+
+    std::vector<EnderCrystal> crystals;
+    EnderCrystal c;
+    c.entity_id = 7;
+    c.x = 10.0;
+    c.y = 100.0;
+    c.z = 0.0;
+    crystals.push_back(c);
+
+    world::gen::JavaRandom rand{1234};
+    // 第 10 tick：回 1 血（ticksExisted % 10 == 0）
+    update_dragon_crystal(d, crystals, rand, 10);
+    CYANE_CHECK_NEAR(d.health, 101.0f, 1e-6);
+    // 非 10 的倍数：不回血
+    update_dragon_crystal(d, crystals, rand, 11);
+    CYANE_CHECK_NEAR(d.health, 101.0f, 1e-6);
+
+    // 水晶被毁：头部吃 10 点爆炸伤害（from_player 才能真正扣血）
+    const auto hurt = on_crystal_destroyed(d, 7, true);
+    CYANE_CHECK(hurt.accepted);
+    CYANE_CHECK_NEAR(hurt.damage_applied, 10.0f, 1e-6);
+    CYANE_CHECK_NEAR(d.health, 91.0f, 1e-6);
+
+    // 非治疗水晶被毁：不触发
+    const auto none = on_crystal_destroyed(d, 99, true);
+    CYANE_CHECK(!none.accepted);
+}
+
+// 水晶受击规则：无敌/来自龙 → 不处理；否则摧毁并引爆（非爆炸来源）
+CYANE_TEST(crystal_hit_rules) {
+    EnderCrystal c;
+    c.entity_id = 1;
+    // 来自龙：不处理（龙不会打掉自己的水晶）
+    CYANE_CHECK(!hit_crystal(c, /*from_dragon=*/true, /*from_explosion=*/false).destroyed);
+    CYANE_CHECK(!c.dead);
+
+    EnderCrystal inv;
+    inv.entity_id = 2;
+    inv.invulnerable = true;
+    CYANE_CHECK(!hit_crystal(inv, false, false).destroyed);
+
+    EnderCrystal ok;
+    ok.entity_id = 3;
+    const auto hit = hit_crystal(ok, false, /*from_explosion=*/false);
+    CYANE_CHECK(hit.destroyed);
+    CYANE_CHECK(hit.explode);  // 非爆炸来源要引爆
+    CYANE_CHECK(ok.dead);
+
+    // 已死的不会再处理
+    CYANE_CHECK(!hit_crystal(ok, false, false).destroyed);
+
+    // 爆炸来源摧毁：不再重复引爆
+    EnderCrystal boom;
+    boom.entity_id = 4;
+    const auto boom_hit = hit_crystal(boom, false, /*from_explosion=*/true);
+    CYANE_CHECK(boom_hit.destroyed);
+    CYANE_CHECK(!boom_hit.explode);
+}
+
+// 龙息云：半径随时间增长，每 10 tick 结算一次
+CYANE_TEST(area_effect_cloud_growth_and_tick) {
+    auto cloud = make_fireball_cloud(0.0, 64.0, 0.0);
+    CYANE_CHECK_NEAR(cloud.radius, 3.0f, 1e-6);
+    CYANE_CHECK_EQ(cloud.duration, 600);
+
+    int ticks = 0;
+    for (int i = 0; i < 600; ++i) {
+        if (update_area_cloud(cloud)) {
+            ++ticks;
+        }
+    }
+    CYANE_CHECK_EQ(ticks, 60);               // 600 / 10
+    CYANE_CHECK_NEAR(cloud.radius, 7.0f, 0.05);  // 3 → 7
+    CYANE_CHECK(!update_area_cloud(cloud));  // 到期后不再结算
+
+    // 喷火云：半径固定 5、持续 200
+    const auto flame = make_flaming_cloud(1.0, 2.0, 3.0);
+    CYANE_CHECK_NEAR(flame.radius, 5.0f, 1e-6);
+    CYANE_CHECK_EQ(flame.duration, 200);
 }

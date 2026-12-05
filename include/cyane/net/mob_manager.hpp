@@ -12,6 +12,7 @@
 #include "cyane/item/item_stack.hpp"
 #include "cyane/net/player_hub.hpp"
 #include "cyane/world/dragon.hpp"
+#include "cyane/world/end_crystal.hpp"
 #include "cyane/world/mob_types.hpp"
 #include "cyane/world/pathfinding.hpp"
 #include "cyane/world/physics.hpp"
@@ -287,6 +288,44 @@ public:
     // 击杀末影龙（/kill）：直接进入死亡序列
     void kill_dragon();
 
+    // 末地水晶：在龙战初始化时按 WorldGenSpikes 的位置登记
+    void spawn_crystal(std::uint32_t entity_id, double x, double y, double z);
+    [[nodiscard]] std::vector<world::dragon::EnderCrystal> crystals() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return crystals_;
+    }
+    [[nodiscard]] std::size_t alive_crystals() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::size_t n = 0;
+        for (const auto& c : crystals_) {
+            if (!c.dead) {
+                ++n;
+            }
+        }
+        return n;
+    }
+    // 攻击水晶：返回是否被摧毁、是否需要引爆、是否打到龙
+    world::dragon::CrystalHit hit_crystal(std::uint32_t crystal_id, bool from_dragon,
+                                          bool from_explosion, bool from_player);
+    [[nodiscard]] std::vector<std::uint32_t> dead_crystal_ids() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::uint32_t> out;
+        for (const auto& c : crystals_) {
+            if (c.dead) {
+                out.push_back(c.entity_id);
+            }
+        }
+        return out;
+    }
+    void purge_dead_crystals();
+
+    // 龙息云：登记一个伤害区
+    void spawn_area_cloud(const world::dragon::AreaEffectCloud& cloud);
+    [[nodiscard]] std::vector<world::dragon::AreaEffectCloud> area_clouds() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return clouds_;
+    }
+
     [[nodiscard]] std::optional<Mob> by_id(std::uint32_t id) const {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& m : mobs_) {
@@ -387,6 +426,8 @@ private:
     std::vector<Mob> mobs_;
     // 末影龙（本世界至多一只；龙不走地面 AI/寻路，单独存状态）
     std::optional<world::dragon::Dragon> dragon_;
+    std::vector<world::dragon::EnderCrystal> crystals_;
+    std::vector<world::dragon::AreaEffectCloud> clouds_;
     std::uint32_t dragon_id_{0};
     std::array<std::uint32_t, 8> dragon_part_ids_{};
     bool dragon_killed_{false};       // DragonFightManager.dragonKilled

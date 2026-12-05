@@ -350,8 +350,17 @@ WorldPersistence，`set_end_generator` 用末地地形 + 末地城；
 - Boss 血条（`SPacketUpdateBossInfo` 六种操作 + 标志位）
 - 末地生成时自动在 (0,128,0) 放龙；击杀后激活返回门并放龙蛋
 
-**仍未实现**：末地水晶（治疗光束/爆炸）、龙息弹与龙息云实体（只播音效占位）、
-`Teleporter.destinationCoordinateCache`、末地折跃门。
+**末地水晶 / 龙息云 / 折跃门已实现**：
+- `world/end_spikes.hpp`：10 根黑曜石柱（半径 42 一圈，半径 2+l/3、高度 76+l*3，
+  l 为种子洗牌）、铁栏杆笼（guarded）、柱顶基岩；`generate_end_gateway` 折跃门
+- `world/end_crystal.hpp`：水晶治疗（每 10 tick +1 血、32 格内最近）、
+  摧毁规则（无敌/来自龙不处理，否则引爆半径 6）、治疗水晶被毁 → 头部 10 点爆炸伤害、
+  龙息云（半径 3→7、持续 600、每 10 tick 结算）
+- 水晶可被玩家攻击（`handle_play_use_entity` 非生物分支），摧毁后移除实体并引爆
+
+**仍未实现**：龙息弹的飞行实体（现在直接落到目标点生成龙息云）、
+末地水晶的光束渲染、`Teleporter.destinationCoordinateCache`、龙的重生序列
+（需要 4 个水晶 + 200 tick 的 DragonSpawnManager）。
 
 **仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

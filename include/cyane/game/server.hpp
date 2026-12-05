@@ -28,6 +28,7 @@
 #include "cyane/net/net_service.hpp"
 #include "cyane/world/boss_info.hpp"
 #include "cyane/world/dragon.hpp"
+#include "cyane/world/end_spikes.hpp"
 #include "cyane/world/world.hpp"
 
 namespace cyane {
@@ -208,6 +209,9 @@ private:
     std::unordered_set<std::uint32_t> dragon_bar_players_;
     bool dragon_bar_visible_{false};
     bool end_podium_egg_placed_{false};
+    std::array<world::gen::EndSpike, 10> end_spikes_{};
+    std::vector<std::uint32_t> end_crystal_ids_;
+    int end_gateway_index_{0};
     std::unique_ptr<net::XPOrbManager> end_xp_orb_manager_;
     world::storage::SaveHandler save_handler_;
     world::storage::WorldInfo world_info_;

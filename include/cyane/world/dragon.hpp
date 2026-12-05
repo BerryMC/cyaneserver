@@ -245,6 +245,9 @@ struct Dragon {
     std::array<std::array<double, 3>, 64> ring_buffer{};
 
     Phase phase{Phase::hover};
+    // 当前治疗中的水晶（0 = 无）
+    std::uint32_t healing_crystal{0};
+    std::int32_t ticks_existed{0};
     PhaseState state{};
     std::array<PathPoint, 24> path_points{};
     bool path_points_ready{false};

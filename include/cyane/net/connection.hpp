@@ -85,6 +85,9 @@ struct ConnectionContext {
     game::OpManager* op_manager{nullptr};
     item::CraftingRegistry* crafting{nullptr};
     cyane::world::World* world{nullptr};
+    // 末地维度专用：龙战的水晶/龙息云（只在末地连接里非空）
+    MobManager* end_mobs{nullptr};
+
     // 每个维度一套独立的 World 与 store（同坐标在主世界/下界/末地互不影响）
     struct DimensionStores {
         cyane::world::World* world{nullptr};

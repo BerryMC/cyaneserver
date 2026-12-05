@@ -155,6 +155,43 @@ std::uint32_t MobManager::spawn_dragon(double x, double y, double z, float yaw) 
     return dragon_id_;
 }
 
+void MobManager::spawn_crystal(std::uint32_t entity_id, double x, double y, double z) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    world::dragon::EnderCrystal c;
+    c.entity_id = entity_id;
+    c.x = x;
+    c.y = y;
+    c.z = z;
+    crystals_.push_back(c);
+}
+
+world::dragon::CrystalHit MobManager::hit_crystal(std::uint32_t crystal_id, bool from_dragon,
+                                                  bool from_explosion, bool from_player) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    for (auto& c : crystals_) {
+        if (c.entity_id != crystal_id || c.dead) {
+            continue;
+        }
+        const auto hit = world::dragon::hit_crystal(c, from_dragon, from_explosion);
+        if (hit.destroyed && dragon_) {
+            // EntityDragon.onCrystalDestroyed：治疗水晶被毁 → 头部吃 10 点爆炸伤害
+            (void)world::dragon::on_crystal_destroyed(*dragon_, crystal_id, from_player);
+        }
+        return hit;
+    }
+    return {};
+}
+
+void MobManager::purge_dead_crystals() {
+    std::lock_guard<std::mutex> lock{mutex_};
+    std::erase_if(crystals_, [](const world::dragon::EnderCrystal& c) { return c.dead; });
+}
+
+void MobManager::spawn_area_cloud(const world::dragon::AreaEffectCloud& cloud) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    clouds_.push_back(cloud);
+}
+
 world::dragon::DragonHurt MobManager::damage_dragon(bool head_part, bool from_arrow,
                                                     bool from_player, float damage) {
     std::lock_guard<std::mutex> lock{mutex_};
@@ -385,6 +422,9 @@ void MobManager::tick_dragon_locked(world::World& world,
             result.deaths.push_back(MobDeath{id, 63, d.x, d.y, d.z, true});
             dragon_.reset();
             dragon_id_ = 0;
+            // 龙死后水晶与龙息云一并清理（重刷时按新位置重建）
+            crystals_.clear();
+            clouds_.clear();
         }
         return;
     }
@@ -423,8 +463,16 @@ void MobManager::tick_dragon_locked(world::World& world,
     };
     world::dragon::DragonEvents events;
     static thread_local world::gen::JavaRandom dragon_rand{std::random_device{}()};
-    world::dragon::update_phase(d, dragon_rand, 0 /* 水晶数：未实现水晶 */, 64, ground, refs,
-                                events);
+    // updateDragonEnderCrystal：水晶治疗 + 重选治疗目标
+    ++d.ticks_existed;
+    world::dragon::update_dragon_crystal(d, crystals_, dragon_rand, d.ticks_existed);
+    std::int32_t alive = 0;
+    for (const auto& c : crystals_) {
+        if (!c.dead) {
+            ++alive;
+        }
+    }
+    world::dragon::update_phase(d, dragon_rand, alive, 64, ground, refs, events);
     world::dragon::apply_movement(d, events);
 
     if (events.fireball) {

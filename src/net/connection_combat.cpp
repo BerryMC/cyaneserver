@@ -41,6 +41,29 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
     if (context_.mobs == nullptr) {
         return true;
     }
+    // 末地水晶：EntityEnderCrystal.attackEntityFrom（非生物实体，走这里）
+    if (context_.end_mobs != nullptr) {
+        const auto crystals = context_.end_mobs->crystals();
+        for (const auto& crystal : crystals) {
+            if (crystal.entity_id != static_cast<std::uint32_t>(*target) || crystal.dead) {
+                continue;
+            }
+            if (*type == 1) {
+                // 挥臂动画
+                ByteWriter anim;
+                writers::write_animation(anim, player_id_, 0);
+                send_packet(proto::play_cb::kAnimation, anim.data());
+                if (context_.hub != nullptr) {
+                    context_.hub->broadcast(player_id_, proto::play_cb::kAnimation, anim.data());
+                }
+                (void)context_.end_mobs->hit_crystal(crystal.entity_id, /*from_dragon=*/false,
+                                                      /*from_explosion=*/false,
+                                                      /*from_player=*/true);
+            }
+            return true;
+        }
+    }
+
     const auto mob = context_.mobs->by_id(static_cast<std::uint32_t>(*target));
     if (!mob) {
         return true;

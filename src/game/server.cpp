@@ -12,6 +12,7 @@
 #include "cyane/crypto/digest.hpp"
 #include "cyane/generated/registry_meta.hpp"
 #include "cyane/net/boss_bar.hpp"
+#include "cyane/world/end_spikes.hpp"
 #include "cyane/net/packet_writers.hpp"
 #include "cyane/proto/json.hpp"
 #include "cyane/proto/packet_ids.hpp"
@@ -318,6 +319,7 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     context.dimensions[2] = {server->end_world_.get(), server->end_containers_.get(),
                              server->end_furnaces_.get(), server->end_item_drops_.get(),
                              server->end_mobs_.get(), server->end_crafting_tables_.get()};
+    context.end_mobs = server->end_mobs_.get();
     // 下界与末地：各自独立的 World + store（同坐标跨维度互不影响）
     server->nether_world_ = std::make_unique<world::World>();
     server->nether_containers_ = std::make_unique<net::ContainerStore>();
@@ -377,6 +379,7 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         server->nether_world_->set_hell_generator(static_cast<std::uint64_t>(actual_seed));
         server->end_world_->set_end_structure_dir(server->config_.structure_dir);
         server->end_world_->set_end_generator(static_cast<std::uint64_t>(actual_seed));
+        server->end_spikes_ = world::gen::end_spikes_for_world(actual_seed);
         log::info("world generator initialized with seed {}", actual_seed);
     }
 
@@ -395,6 +398,13 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     // 末地龙战：未击杀过时在 (0,128,0) 生成末影龙（DragonFightManager.createNewDragon）
     if (!server->end_mobs_->has_dragon()) {
         server->end_mobs_->spawn_dragon(0.0, 128.0, 0.0, 0.0f);
+    }
+    // 10 根黑曜石柱各放一个末地水晶（WorldGenSpikes.generate 里的 spawnEntity）
+    for (const auto& spike : server->end_spikes_) {
+        const auto crystal_id = entity::allocate_entity_id();
+        server->end_mobs_->spawn_crystal(crystal_id, spike.crystal_x(), spike.crystal_y(),
+                                         spike.crystal_z());
+        server->end_crystal_ids_.push_back(crystal_id);
     }
 
     // 末地存档：<world_dir>_the_end
@@ -1085,6 +1095,34 @@ void Server::tick_end_dragon() {
         }
     }
 
+    // 水晶被毁：移除实体并引爆（EntityEnderCrystal.attackEntityFrom 的 createExplosion(6.0)）
+    const auto dead_ids = end_mobs_->dead_crystal_ids();
+    if (!dead_ids.empty()) {
+        for (const auto& crystal : end_mobs_->crystals()) {
+            if (!crystal.dead) {
+                continue;
+            }
+            ByteWriter destroy;
+            const std::uint32_t ids[] = {crystal.entity_id};
+            net::writers::write_destroy_entities(destroy, ids);
+            hub_->broadcast_all(proto::play_cb::kDestroyEntities, destroy.data());
+            // 末地爆炸：半径 6、破坏地形
+            apply_explosion(crystal.x, crystal.y, crystal.z, 6.0f, true);
+        }
+        end_mobs_->purge_dead_crystals();
+    }
+
+    // 末地水晶：SpawnObject(0x00) type=51 补发（玩家进入末地时由区块补发路径处理）
+    for (const auto& crystal : end_mobs_->crystals()) {
+        if (crystal.dead) {
+            continue;
+        }
+        ByteWriter spawn;
+        net::writers::write_spawn_object(spawn, crystal.entity_id, 51, crystal.x, crystal.y,
+                                         crystal.z, 0.0f, 0.0f, 0, 0.0, 0.0, 0.0);
+        hub_->broadcast_all(proto::play_cb::kSpawnObject, spawn.data());
+    }
+
     // 位置同步 + 阶段 metadata（DataWatcher PHASE，客户端据此切换部件动画）
     for (const auto& mob : end_mobs_->snapshot()) {
         if (mob.type != 63) {
@@ -1116,7 +1154,7 @@ void Server::tick_end_dragon() {
         hub_->broadcast_all(proto::play_cb::kSoundEffect, sound.data());
     }
 
-    // 龙息弹 / 龙息云（未实现投射物实体，只播音效占位）
+    // 龙息弹：朝目标飞，命中后留下半径 3、持续 600 tick 的龙息云
     for (const auto& ev : events.dragon) {
         if (ev.fireball) {
             ByteWriter sound;
@@ -1126,6 +1164,37 @@ void Server::tick_end_dragon() {
                                             static_cast<std::int32_t>(ev.fireball_y),
                                             static_cast<std::int32_t>(ev.fireball_z), 2.5f, 1.0f);
             hub_->broadcast_all(proto::play_cb::kSoundEffect, sound.data());
+            // 弹道归一化后直接落到目标点（未实现飞行实体，命中点取目标位置）
+            const double len = std::sqrt(ev.fireball_dx * ev.fireball_dx +
+                                         ev.fireball_dy * ev.fireball_dy +
+                                         ev.fireball_dz * ev.fireball_dz);
+            if (len > 1e-9) {
+                const double tx = ev.fireball_x + ev.fireball_dx / len * 24.0;
+                const double ty = ev.fireball_y + ev.fireball_dy / len * 24.0;
+                const double tz = ev.fireball_z + ev.fireball_dz / len * 24.0;
+                end_mobs_->spawn_area_cloud(world::dragon::make_fireball_cloud(tx, ty, tz));
+            }
+        }
+        if (ev.flame_cloud) {
+            end_mobs_->spawn_area_cloud(
+                world::dragon::make_flaming_cloud(ev.cloud_x, ev.cloud_y, ev.cloud_z));
+        }
+    }
+
+    // 龙息云：每 10 tick 对半径内玩家结算瞬间伤害（EntityAreaEffectCloud）
+    for (auto cloud : end_mobs_->area_clouds()) {
+        if (!world::dragon::update_area_cloud(cloud)) {
+            continue;
+        }
+        const double r = static_cast<double>(cloud.radius);
+        for (const auto& p : players) {
+            const double dx = p.x - cloud.x;
+            const double dy = p.y - cloud.y;
+            const double dz = p.z - cloud.z;
+            if (dx * dx + dy * dy + dz * dz <= r * r) {
+                // MobEffects.INSTANT_DAMAGE 1 级：6 点
+                hub_->send_damage(p.entity_id, 6.0f, cloud.x, cloud.z);
+            }
         }
     }
 
@@ -1141,7 +1210,18 @@ void Server::tick_end_dragon() {
         const std::uint32_t ids[] = {end_mobs_->dragon_id()};
         net::writers::write_destroy_entities(destroy, ids);
         hub_->broadcast_all(proto::play_cb::kDestroyEntities, destroy.data());
-        log::info("ender dragon killed: exit portal activated");
+        // DragonFightManager.spawnNewGateway：按网关序号在半径 96 处生成折跃门
+        const auto [gx, gz] = world::gen::end_gateway_position(end_gateway_index_);
+        world::gen::BlockTarget gw_target{
+            .get = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz) {
+                return end_world_->block_at(wx, wy, wz);
+            },
+            .set = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
+                end_world_->set_block(wx, wy, wz, state);
+            }};
+        world::gen::generate_end_gateway(gw_target, gx, 75, gz);
+        end_gateway_index_ = (end_gateway_index_ + 1) % 20;
+        log::info("ender dragon killed: exit portal activated, gateway at ({}, 75, {})", gx, gz);
     }
 
     if (events.dragon_experience > 0 && end_xp_orb_manager_ != nullptr) {

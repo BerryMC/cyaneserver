@@ -5,6 +5,7 @@
 #include <vector>
 #include "cyane/world/blocks.hpp"
 #include "cyane/world/chunk.hpp"
+#include "cyane/world/end_spikes.hpp"
 #include "cyane/world/gen_end_podium.hpp"
 #include "cyane/world/gen_end_placement.hpp"
 #include "cyane/world/gen_end_terrain.hpp"
@@ -83,14 +84,41 @@ private:
 class ChunkGeneratorEnd {
 public:
     explicit ChunkGeneratorEnd(std::int64_t seed, std::filesystem::path structure_dir = {})
-        : seed_(seed), terrain_(seed) {
+        : seed_(seed), terrain_(seed), spikes_(gen::end_spikes_for_world(seed)) {
         if (!structure_dir.empty()) {
             templates_.set_root(std::move(structure_dir));
         }
     }
 
+    // 本世界的 10 根黑曜石柱（Server 据此登记水晶实体）
+    [[nodiscard]] const std::array<gen::EndSpike, 10>& spikes() const noexcept { return *spikes_; }
+
     void generate(int chunk_x, int chunk_z, Chunk& chunk) {
         terrain_.generate(chunk_x, chunk_z, chunk);
+
+        // WorldGenSpikes：10 根黑曜石柱（BiomeEndDecorator.genDecorations）
+        if (spikes_.has_value()) {
+            for (const auto& spike : *spikes_) {
+                if (!spike.starts_in_chunk(chunk_x, chunk_z)) {
+                    continue;
+                }
+                gen::BlockTarget spike_target{
+                    .get = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz)
+                        -> std::uint16_t {
+                        if (wy < 0 || wy >= kChunkSizeY) return kStateAir;
+                        const int lx = wx - chunk.pos().world_x();
+                        const int lz = wz - chunk.pos().world_z();
+                        if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return kStateAir;
+                        return chunk.block_at(static_cast<std::size_t>(lx), wy,
+                                              static_cast<std::size_t>(lz));
+                    },
+                    .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz,
+                                    std::uint16_t state) {
+                        chunk.set_block_state(wx, wy, wz, state);
+                    }};
+                gen::generate_end_spike(spike_target, spike);
+            }
+        }
 
         // WorldGenEndPodium：末地中央基座（未击杀末影龙时不激活返回门）
         if (chunk_x >= -1 && chunk_x <= 0 && chunk_z >= -1 && chunk_z <= 0) {
@@ -138,6 +166,7 @@ private:
     std::int64_t seed_;
     EndTerrainGenerator terrain_;
     TemplateStore templates_;
+    std::optional<std::array<gen::EndSpike, 10>> spikes_;
 };
 
 }  // namespace cyane::world::gen
