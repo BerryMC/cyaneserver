@@ -1154,7 +1154,9 @@ void Server::tick_end_dragon() {
         hub_->broadcast_all(proto::play_cb::kSoundEffect, sound.data());
     }
 
-    // 龙息弹：朝目标飞，命中后留下半径 3、持续 600 tick 的龙息云
+    // 龙息弹：EntityFireball 飞行实体，命中方块/超时后留下龙息云
+    static thread_local world::gen::JavaRandom fireball_rand{std::random_device{}()};
+    static thread_local world::gen::GaussianCache fireball_gaussian;
     for (const auto& ev : events.dragon) {
         if (ev.fireball) {
             ByteWriter sound;
@@ -1164,21 +1166,44 @@ void Server::tick_end_dragon() {
                                             static_cast<std::int32_t>(ev.fireball_y),
                                             static_cast<std::int32_t>(ev.fireball_z), 2.5f, 1.0f);
             hub_->broadcast_all(proto::play_cb::kSoundEffect, sound.data());
-            // 弹道归一化后直接落到目标点（未实现飞行实体，命中点取目标位置）
-            const double len = std::sqrt(ev.fireball_dx * ev.fireball_dx +
-                                         ev.fireball_dy * ev.fireball_dy +
-                                         ev.fireball_dz * ev.fireball_dz);
-            if (len > 1e-9) {
-                const double tx = ev.fireball_x + ev.fireball_dx / len * 24.0;
-                const double ty = ev.fireball_y + ev.fireball_dy / len * 24.0;
-                const double tz = ev.fireball_z + ev.fireball_dz / len * 24.0;
-                end_mobs_->spawn_area_cloud(world::dragon::make_fireball_cloud(tx, ty, tz));
-            }
+            const auto fb_id = entity::allocate_entity_id();
+            end_mobs_->spawn_fireball(world::dragon::make_dragon_fireball(
+                fb_id, ev.fireball_x, ev.fireball_y, ev.fireball_z, ev.fireball_dx, ev.fireball_dy,
+                ev.fireball_dz, fireball_rand, fireball_gaussian));
+            // SpawnObject type=93（EntityDragonFireball）
+            ByteWriter spawn;
+            net::writers::write_spawn_object(spawn, fb_id, 93, ev.fireball_x, ev.fireball_y,
+                                             ev.fireball_z, 0.0f, 0.0f, 0, 0.0, 0.0, 0.0);
+            hub_->broadcast_all(proto::play_cb::kSpawnObject, spawn.data());
         }
         if (ev.flame_cloud) {
             end_mobs_->spawn_area_cloud(
                 world::dragon::make_flaming_cloud(ev.cloud_x, ev.cloud_y, ev.cloud_z));
         }
+    }
+
+    // 龙息弹位置同步 + 命中结算（EntityDragonFireball.onImpact）
+    for (const auto& fb : end_mobs_->fireballs()) {
+        if (fb.dead) {
+            continue;
+        }
+        ByteWriter tp;
+        net::writers::write_entity_teleport(tp, fb.entity_id, fb.x, fb.y, fb.z, 0.0f, 0.0f, false);
+        hub_->broadcast_all(proto::play_cb::kEntityTeleport, tp.data());
+    }
+    for (const auto& impact : events.fireball_impacts) {
+        end_mobs_->spawn_area_cloud(
+            world::dragon::make_fireball_cloud(impact.x, impact.y, impact.z));
+        ByteWriter destroy;
+        const std::uint32_t ids[] = {impact.entity_id};
+        net::writers::write_destroy_entities(destroy, ids);
+        hub_->broadcast_all(proto::play_cb::kDestroyEntities, destroy.data());
+        // world.playEvent(2006, pos, 0)：龙息弹爆裂音效/粒子
+        ByteWriter event;
+        net::writers::write_world_event(event, 2006, static_cast<std::int32_t>(impact.x),
+                                        static_cast<std::int32_t>(impact.y),
+                                        static_cast<std::int32_t>(impact.z), 0);
+        hub_->broadcast_all(proto::play_cb::kWorldEvent, event.data());
     }
 
     // 龙息云：每 10 tick 对半径内玩家结算瞬间伤害（EntityAreaEffectCloud）
@@ -1198,9 +1223,98 @@ void Server::tick_end_dragon() {
         }
     }
 
+    // 水晶光束目标（BEAM_TARGET：DataWatcher 索引 6，OPTIONAL_BLOCK_POS 序 9）
+    for (const auto& crystal : end_mobs_->crystals()) {
+        if (crystal.dead) {
+            continue;
+        }
+        ByteWriter meta;
+        meta.varint(static_cast<std::int32_t>(crystal.entity_id));
+        meta.u8(6);
+        meta.varint(9);
+        meta.boolean(crystal.has_beam_target);
+        if (crystal.has_beam_target) {
+            meta.position(crystal.beam_x, crystal.beam_y, crystal.beam_z);
+        }
+        meta.u8(0xFF);
+        hub_->broadcast_all(proto::play_cb::kEntityMetadata, meta.data());
+    }
+
+    // 龙的重生序列（DragonFightManager.respawnDragon + DragonSpawnManager）
+    if (end_mobs_->can_respawn()) {
+        (void)end_mobs_->try_start_respawn(world::dragon::kPodiumX, world::dragon::kPodiumY,
+                                           world::dragon::kPodiumZ);
+    }
+    if (end_mobs_->respawn_state() != world::dragon::RespawnState::none) {
+        const auto respawn = end_mobs_->tick_respawn(10);
+        if (respawn.play_event_3001) {
+            ByteWriter event;
+            net::writers::write_world_event(event, 3001, 0, 128, 0, 0);
+            hub_->broadcast_all(proto::play_cb::kWorldEvent, event.data());
+        }
+        if (respawn.set_beam_to_dragon) {
+            for (const auto& c : end_mobs_->crystals()) {
+                end_mobs_->set_crystal_beam(c.entity_id, 0, 128, 0);
+            }
+        }
+        if (respawn.beam_pillar >= 0 &&
+            static_cast<std::size_t>(respawn.beam_pillar) < end_spikes_.size()) {
+            const auto& spike = end_spikes_[static_cast<std::size_t>(respawn.beam_pillar)];
+            for (const auto& c : end_mobs_->crystals()) {
+                end_mobs_->set_crystal_beam(c.entity_id, spike.center_x, spike.height + 1,
+                                            spike.center_z);
+            }
+        }
+        if (respawn.rebuild_pillar >= 0 &&
+            static_cast<std::size_t>(respawn.rebuild_pillar) < end_spikes_.size()) {
+            // SUMMONING_PILLARS：清空柱顶 21³ 立方体 → 爆炸 5.0 → 重新生成（水晶无敌）
+            const auto& spike = end_spikes_[static_cast<std::size_t>(respawn.rebuild_pillar)];
+            for (std::int32_t y = spike.height - 10; y <= spike.height + 10; ++y) {
+                for (std::int32_t x = spike.center_x - 10; x <= spike.center_x + 10; ++x) {
+                    for (std::int32_t z = spike.center_z - 10; z <= spike.center_z + 10; ++z) {
+                        end_world_->set_block(x, y, z, world::kStateAir);
+                    }
+                }
+            }
+            apply_explosion(static_cast<double>(spike.center_x) + 0.5,
+                            static_cast<double>(spike.height),
+                            static_cast<double>(spike.center_z) + 0.5, 5.0f, true);
+            world::gen::BlockTarget spike_target{
+                .get = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz) {
+                    return end_world_->block_at(wx, wy, wz);
+                },
+                .set = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz,
+                              std::uint16_t state) { end_world_->set_block(wx, wy, wz, state); }};
+            world::gen::generate_end_spike(spike_target, spike);
+        }
+        if (respawn.destroy_crystals) {
+            // 序列结束：参与的水晶全部引爆（半径 6，不破坏地形）并移除
+            for (const auto& c : end_mobs_->crystals()) {
+                if (c.dead) {
+                    continue;
+                }
+                (void)end_mobs_->hit_crystal(c.entity_id, /*from_dragon=*/true,
+                                              /*from_explosion=*/true, /*from_player=*/false);
+                apply_explosion(c.x, c.y, c.z, 6.0f, false);
+            }
+            end_mobs_->purge_dead_crystals();
+            end_mobs_->clear_crystal_beams();
+        }
+        if (respawn.summon_dragon) {
+            end_mobs_->set_dragon_killed(false);
+            end_mobs_->spawn_dragon(0.0, 128.0, 0.0, 0.0f);
+            const auto id = end_mobs_->dragon_id();
+            ByteWriter spawn;
+            net::writers::encode_spawn_mob(spawn, id, 63, 0.0, 128.0, 0.0, 0.0f);
+            hub_->broadcast_all(proto::play_cb::kSpawnMob, spawn.data());
+            log::info("ender dragon respawned");
+        }
+    }
+
     // 死亡序列结束：激活返回门 + 放龙蛋（DragonFightManager.processDragonDeath）
     if (events.dragon_died) {
         end_world_->activate_end_exit_portal();
+        end_mobs_->set_dragon_killed(true);
         if (!end_podium_egg_placed_) {
             end_world_->set_block(world::dragon::kPodiumX, world::dragon::kPodiumY + 4,
                                   world::dragon::kPodiumZ, world::kStateDragonEgg);

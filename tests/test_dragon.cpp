@@ -404,3 +404,115 @@ CYANE_TEST(area_effect_cloud_growth_and_tick) {
     CYANE_CHECK_NEAR(flame.radius, 5.0f, 1e-6);
     CYANE_CHECK_EQ(flame.duration, 200);
 }
+
+// EntityFireball：加速度 = 归一化(目标方向 + 高斯散布) * 0.1，运动逐 tick 推进
+CYANE_TEST(dragon_fireball_physics) {
+    world::gen::JavaRandom rand{4242};
+    world::gen::GaussianCache cache;
+    auto fb = make_dragon_fireball(1, 0.0, 100.0, 0.0, 0.0, 0.0, 10.0, rand, cache);
+    // 目标方向 +Z：加速度各轴量级 0.1
+    const double accel_len =
+        std::sqrt(fb.accel_x * fb.accel_x + fb.accel_y * fb.accel_y + fb.accel_z * fb.accel_z);
+    CYANE_CHECK_NEAR(accel_len, 0.1, 1e-9);
+    CYANE_CHECK(fb.accel_z > 0.0);  // 主方向朝 +Z
+
+    // 初始速度为 0：第一个 tick 位置不变，速度 = 加速度 × 0.95
+    advance_fireball(fb);
+    CYANE_CHECK_EQ(fb.ticks_in_air, 1);
+    CYANE_CHECK_NEAR(fb.z, 0.0, 1e-12);
+    CYANE_CHECK_NEAR(fb.motion_z, fb.accel_z * 0.95, 1e-9);
+    CYANE_CHECK_NEAR(fb.motion_x, fb.accel_x * 0.95, 1e-9);
+    // 第二个 tick 才真正位移
+    const double prev_z = fb.z;
+    advance_fireball(fb);
+    CYANE_CHECK_NEAR(fb.z, prev_z + fb.accel_z * 0.95, 1e-9);
+}
+
+// 重生序列状态机：START → PREPARING → SUMMONING_PILLARS → SUMMONING_DRAGON → END
+CYANE_TEST(dragon_respawn_state_machine) {
+    using world::dragon::RespawnState;
+
+    // START：光束指向龙，下一 tick 转入 PREPARING
+    world::dragon::RespawnEvents ev;
+    CYANE_CHECK(process_respawn(RespawnState::start, 0, 10, ev) ==
+                RespawnState::preparing_to_summon_pillars);
+    CYANE_CHECK(ev.set_beam_to_dragon);
+
+    // PREPARING：ticks 0/50/51/52/>=95 播龙吼，100 之后转入 SUMMONING_PILLARS
+    for (const int t : {0, 50, 51, 52, 95, 99}) {
+        world::dragon::RespawnEvents e;
+        CYANE_CHECK(process_respawn(RespawnState::preparing_to_summon_pillars, t, 10, e) ==
+                    RespawnState::preparing_to_summon_pillars);
+        CYANE_CHECK(e.play_event_3001);
+    }
+    world::dragon::RespawnEvents quiet;
+    (void)process_respawn(RespawnState::preparing_to_summon_pillars, 10, 10, quiet);
+    CYANE_CHECK(!quiet.play_event_3001);
+    world::dragon::RespawnEvents next;
+    CYANE_CHECK(process_respawn(RespawnState::preparing_to_summon_pillars, 100, 10, next) ==
+                RespawnState::summoning_pillars);
+
+    // SUMMONING_PILLARS：每 40 tick 一根柱子（0 改光束、39 重建）
+    world::dragon::RespawnEvents beam;
+    CYANE_CHECK(process_respawn(RespawnState::summoning_pillars, 0, 10, beam) ==
+                RespawnState::summoning_pillars);
+    CYANE_CHECK_EQ(beam.beam_pillar, 0);
+    world::dragon::RespawnEvents rebuild;
+    CYANE_CHECK(process_respawn(RespawnState::summoning_pillars, 39, 10, rebuild) ==
+                RespawnState::summoning_pillars);
+    CYANE_CHECK_EQ(rebuild.rebuild_pillar, 0);
+    // 第 10 根柱子之后（ticks=400）转入 SUMMONING_DRAGON
+    world::dragon::RespawnEvents to_dragon;
+    CYANE_CHECK(process_respawn(RespawnState::summoning_pillars, 400, 10, to_dragon) ==
+                RespawnState::summoning_dragon);
+
+    // SUMMONING_DRAGON：100 tick 后召唤并摧毁水晶
+    world::dragon::RespawnEvents done;
+    CYANE_CHECK(process_respawn(RespawnState::summoning_dragon, 100, 10, done) ==
+                RespawnState::end);
+    CYANE_CHECK(done.summon_dragon);
+    CYANE_CHECK(done.destroy_crystals);
+}
+
+// respawn_crystals：返回门四周（±2 格的四个水平方向）各要有一个水晶
+CYANE_TEST(dragon_respawn_requires_four_crystals) {
+    std::vector<EnderCrystal> crystals;
+    const auto place = [&](double x, double z) {
+        EnderCrystal c;
+        c.entity_id = static_cast<std::uint32_t>(crystals.size() + 1);
+        c.x = x;
+        c.y = 65.0;
+        c.z = z;
+        crystals.push_back(c);
+    };
+    // 只放三个：不足
+    place(2.0, 0.0);
+    place(-2.0, 0.0);
+    place(0.0, 2.0);
+    CYANE_CHECK(respawn_crystals(crystals, 0, 64, 0).empty());
+
+    // 补上第四个：四个都选中
+    place(0.0, -2.0);
+    const auto picked = respawn_crystals(crystals, 0, 64, 0);
+    CYANE_CHECK_EQ(picked.size(), std::size_t{4});
+}
+
+// MobManager：龙息弹飞行、命中、生成龙息云
+CYANE_TEST(mob_manager_fireball_lifecycle) {
+    world::World world;
+    net::MobManager mobs;
+    world::gen::JavaRandom rand{7};
+    world::gen::GaussianCache cache;
+    mobs.spawn_fireball(make_dragon_fireball(42, 0.0, 100.0, 0.0, 0.0, -1.0, 0.0, rand, cache));
+    CYANE_CHECK_EQ(mobs.fireballs().size(), std::size_t{1});
+
+    // 朝下飞：最终命中地面
+    const std::vector<net::PlayerSnapshot> no_players;
+    bool impacted = false;
+    for (int i = 0; i < 300 && !impacted; ++i) {
+        const auto events = mobs.tick(world, no_players);
+        impacted = !events.fireball_impacts.empty();
+    }
+    CYANE_CHECK(impacted);
+    CYANE_CHECK(mobs.fireballs().empty());
+}

@@ -192,6 +192,105 @@ void MobManager::spawn_area_cloud(const world::dragon::AreaEffectCloud& cloud) {
     clouds_.push_back(cloud);
 }
 
+void MobManager::spawn_fireball(const world::dragon::DragonFireball& fireball) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    fireballs_.push_back(fireball);
+}
+
+void MobManager::set_crystal_beam(std::uint32_t crystal_id, std::int32_t x, std::int32_t y,
+                                  std::int32_t z) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    for (auto& c : crystals_) {
+        if (c.entity_id == crystal_id) {
+            c.has_beam_target = true;
+            c.beam_x = x;
+            c.beam_y = y;
+            c.beam_z = z;
+            return;
+        }
+    }
+}
+
+void MobManager::clear_crystal_beams() {
+    std::lock_guard<std::mutex> lock{mutex_};
+    for (auto& c : crystals_) {
+        c.has_beam_target = false;
+    }
+}
+
+bool MobManager::try_start_respawn(std::int32_t portal_x, std::int32_t portal_y,
+                                   std::int32_t portal_z) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    if (!dragon_killed_ || dragon_.has_value() ||
+        respawn_state_ != world::dragon::RespawnState::none) {
+        return false;
+    }
+    // DragonFightManager.respawnDragon：返回门四周各要有一个水晶
+    const auto picked =
+        world::dragon::respawn_crystals(crystals_, portal_x, portal_y, portal_z);
+    if (picked.empty()) {
+        return false;
+    }
+    respawn_crystal_ids_ = picked;
+    respawn_state_ = world::dragon::RespawnState::start;
+    respawn_ticks_ = 0;
+    return true;
+}
+
+world::dragon::RespawnEvents MobManager::tick_respawn(std::int32_t spike_count) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    world::dragon::RespawnEvents events;
+    if (respawn_state_ == world::dragon::RespawnState::none ||
+        respawn_state_ == world::dragon::RespawnState::end) {
+        return events;
+    }
+    const auto next = world::dragon::process_respawn(respawn_state_, respawn_ticks_, spike_count,
+                                                     events);
+    if (next != respawn_state_) {
+        // setRespawnState：切换状态时计时器归零
+        respawn_state_ = next;
+        respawn_ticks_ = 0;
+    } else {
+        ++respawn_ticks_;
+    }
+    if (next == world::dragon::RespawnState::end) {
+        respawn_state_ = world::dragon::RespawnState::none;
+    }
+    return events;
+}
+
+// EntityFireball.onUpdate + EntityDragonFireball.onImpact
+void MobManager::tick_fireballs_locked(world::World& world, MobTickResult& result) {
+    for (std::size_t i = 0; i < fireballs_.size();) {
+        auto& fb = fireballs_[i];
+        const double from_x = fb.x;
+        const double from_y = fb.y;
+        const double from_z = fb.z;
+        world::dragon::advance_fireball(fb);
+        // 方块命中：线段终点截断
+        const auto t_block =
+            world::block_ray_hit(world, from_x, from_y, from_z, fb.x, fb.y, fb.z);
+        bool impacted = t_block.has_value();
+        if (impacted) {
+            fb.x = from_x + (fb.x - from_x) * *t_block;
+            fb.y = from_y + (fb.y - from_y) * *t_block;
+            fb.z = from_z + (fb.z - from_z) * *t_block;
+        }
+        // 超出世界或飞行过久（>200 tick）也结束
+        if (!impacted && (fb.ticks_in_air > 200 || fb.y < -64.0)) {
+            impacted = true;
+        }
+        if (impacted) {
+            result.fireball_impacts.push_back(FireballImpact{fb.entity_id, fb.x, fb.y, fb.z});
+            fb.dead = true;
+            fireballs_[i] = fireballs_.back();
+            fireballs_.pop_back();
+            continue;
+        }
+        ++i;
+    }
+}
+
 world::dragon::DragonHurt MobManager::damage_dragon(bool head_part, bool from_arrow,
                                                     bool from_player, float damage) {
     std::lock_guard<std::mutex> lock{mutex_};
@@ -1339,6 +1438,7 @@ MobTickResult MobManager::tick(world::World& world, std::span<const PlayerSnapsh
     }
 
     tick_dragon_locked(world, players, result);
+    tick_fireballs_locked(world, result);
 
     return result;
 }

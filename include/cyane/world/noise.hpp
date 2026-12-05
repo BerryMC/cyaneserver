@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -55,6 +56,33 @@ private:
 
     std::uint64_t seed_{0};
 };
+
+// java.util.Random.nextGaussian() 的缓存对：Marsaglia 极坐标法会多算一个值存起来，
+// 下次调用直接返回。缓存放在 JavaRandom 之外，保持其只有一个 uint64 状态
+// （gen_end_city / gen_nether_fortress 依赖 sizeof == 8 做 bit_cast 复现 nextInt()）
+struct GaussianCache {
+    double next_next{0.0};
+    bool have_next{false};
+};
+
+[[nodiscard]] inline double next_gaussian(JavaRandom& rand, GaussianCache& cache) {
+    if (cache.have_next) {
+        cache.have_next = false;
+        return cache.next_next;
+    }
+    double v1 = 0.0;
+    double v2 = 0.0;
+    double s = 0.0;
+    do {
+        v1 = 2.0 * rand.next_double() - 1.0;  // [-1, 1)
+        v2 = 2.0 * rand.next_double() - 1.0;
+        s = v1 * v1 + v2 * v2;
+    } while (s >= 1.0 || s == 0.0);
+    const double multiplier = std::sqrt(-2.0 * std::log(s) / s);
+    cache.next_next = v2 * multiplier;
+    cache.have_next = true;
+    return v1 * multiplier;
+}
 
 // NoiseGeneratorImproved（Perlin 改进噪声，逐行转写）
 // 用于 NoiseGeneratorOctaves 的八度叠加源噪声。

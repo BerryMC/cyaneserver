@@ -157,6 +157,14 @@ struct DragonEvent {
     double cloud_z{0.0};
 };
 
+// 龙息弹命中事件：Server 据此生成龙息云并播 playEvent(2006)
+struct FireballImpact {
+    std::uint32_t entity_id{0};
+    double x{0.0};
+    double y{0.0};
+    double z{0.0};
+};
+
 // 本 tick 的事件：由 Server 落地成广播/伤害/掉落（MobManager 不依赖连接与邮箱）
 struct MobMove {
     std::uint32_t entity_id{0};
@@ -216,6 +224,7 @@ struct MobTickResult {
     std::vector<MobSound> sounds;          // 环境音、伤害音等
     std::vector<MobSpawn> spawns;          // 自然刷怪
     std::vector<DragonEvent> dragon;       // 末影龙事件
+    std::vector<FireballImpact> fireball_impacts;  // 龙息弹命中
     bool dragon_died{false};               // 本 tick 末影龙死亡序列结束（需激活返回门）
     int dragon_experience{0};              // 本 tick 应掉落的经验
     float dragon_health{0.0f};             // 当前血量（Server 据此更新血条）
@@ -326,6 +335,46 @@ public:
         return clouds_;
     }
 
+    // 龙息弹：飞行实体（EntityFireball 的物理）
+    void spawn_fireball(const world::dragon::DragonFireball& fireball);
+    [[nodiscard]] std::vector<world::dragon::DragonFireball> fireballs() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return fireballs_;
+    }
+
+    // 水晶光束目标（EntityEnderCrystal.BEAM_TARGET）
+    void set_crystal_beam(std::uint32_t crystal_id, std::int32_t x, std::int32_t y,
+                          std::int32_t z);
+    void clear_crystal_beams();
+
+    // 龙的重生序列（DragonFightManager.respawnDragon + DragonSpawnManager）
+    [[nodiscard]] bool can_respawn() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return dragon_killed_ && !dragon_.has_value() && respawn_state_ ==
+                                                              world::dragon::RespawnState::none;
+    }
+    // 尝试启动重生：返回门四周各有水晶才成功
+    bool try_start_respawn(std::int32_t portal_x, std::int32_t portal_y, std::int32_t portal_z);
+    [[nodiscard]] world::dragon::RespawnState respawn_state() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return respawn_state_;
+    }
+    // 推进重生序列一个 tick，返回本 tick 的事件
+    [[nodiscard]] world::dragon::RespawnEvents tick_respawn(std::int32_t spike_count);
+    // 标记龙已被击杀（重生序列的入口条件）
+    void set_dragon_killed(bool killed) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dragon_killed_ = killed;
+    }
+    [[nodiscard]] bool dragon_killed() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return dragon_killed_;
+    }
+    [[nodiscard]] bool dragon_previously_killed() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return dragon_previously_killed_;
+    }
+
     [[nodiscard]] std::optional<Mob> by_id(std::uint32_t id) const {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& m : mobs_) {
@@ -421,6 +470,8 @@ private:
     // 末影龙 tick（doLocalUpdate + 移动 + 死亡序列）
     void tick_dragon_locked(world::World& world, std::span<const PlayerSnapshot> players,
                             MobTickResult& result);
+    // 龙息弹飞行 + 命中检测（EntityFireball.onUpdate / EntityDragonFireball.onImpact）
+    void tick_fireballs_locked(world::World& world, MobTickResult& result);
 
     mutable std::mutex mutex_;
     std::vector<Mob> mobs_;
@@ -428,6 +479,10 @@ private:
     std::optional<world::dragon::Dragon> dragon_;
     std::vector<world::dragon::EnderCrystal> crystals_;
     std::vector<world::dragon::AreaEffectCloud> clouds_;
+    std::vector<world::dragon::DragonFireball> fireballs_;
+    world::dragon::RespawnState respawn_state_{world::dragon::RespawnState::none};
+    std::int32_t respawn_ticks_{0};
+    std::vector<std::uint32_t> respawn_crystal_ids_;
     std::uint32_t dragon_id_{0};
     std::array<std::uint32_t, 8> dragon_part_ids_{};
     bool dragon_killed_{false};       // DragonFightManager.dragonKilled
