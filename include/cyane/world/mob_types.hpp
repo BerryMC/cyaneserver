@@ -42,6 +42,8 @@ struct MobType {
     bool ranged{false};   // 骷髅：保持距离射箭
     bool explodes{false}; // 苦力怕：近身引信后爆炸
     bool burns_in_daylight{false};  // 僵尸/骷髅：白天露天着火
+    // EnumCreatureAttribute：亡灵(1)/节肢(2)/其它(0)，决定亡灵杀手与节肢杀手是否生效
+    std::uint8_t creature{0};
     std::int32_t ambient_sound{0};
     std::int32_t hurt_sound{0};
     std::int32_t death_sound{0};
@@ -68,6 +70,7 @@ struct MobType {
                            .width = 0.6f, .height = 1.99f, .health = 20.0f, .speed = 0.25f,
                            .attack_damage = 2.0f, .follow_range = 16.0f, .attack_range = 15.0f,
                            .hostile = true, .ranged = true, .burns_in_daylight = true,
+                           .creature = 1,  // UNDEAD
                            .ambient_sound = 404, .hurt_sound = 406, .death_sound = 405,
                            .talk_interval = 80,
                            .xp_value = 5,
@@ -77,6 +80,7 @@ struct MobType {
                            .width = 1.4f, .height = 0.9f, .health = 16.0f, .speed = 0.3f,
                            .stroll_scale = 0.8f,
                            .attack_damage = 2.0f, .attack_range = 1.2f, .hostile = true,
+                           .creature = 2,  // ARTHROPOD
                            .ambient_sound = 429, .hurt_sound = 431,
                            .death_sound = 430,
                            .talk_interval = 80,
@@ -88,6 +92,7 @@ struct MobType {
                            .attack_damage = 3.0f, .armor_points = 2,
                            .follow_range = 35.0f, .attack_range = 1.2f,
                            .hostile = true, .burns_in_daylight = true,
+                           .creature = 1,  // UNDEAD
                            .ambient_sound = 480, .hurt_sound = 485,
                            .death_sound = 484,
                            .talk_interval = 80,

@@ -408,8 +408,19 @@ WorldPersistence，`set_end_generator` 用末地地形 + 末地城；
 - 施加附魔（书转附魔书 403、附魔后重掷 xpSeed、播 block.enchantment_table.use）
 - 开窗/关窗/点击/Shift 移入的完整槽位映射（台面 2 格 + 背包 36 格）
 
-**仍未实现**：附魔的**效果**（锋利加伤、保护减伤、抢夺加成、耐久节省、荆棘反伤）；
+**附魔效果已接**（`item/enchant_combat.hpp`）：
+- 伤害类：锋利 `1 + max(0,lvl-1)*0.5`、亡灵杀手/节肢杀手 `lvl*2.5`（按生物类别）
+- 保护类：按来源给权重（全 1×、火/爆炸/弹射 2×、摔落 3×），
+  走 `CombatRules.getDamageAfterMagicAbsorb`（clamp 0..20，× (1-m/25)）
+- 荆棘：`0.15*lvl` 概率反伤 `1+rand(4)`（>10 级为 `lvl-10`）
+- 击退附魔 `+lvl*0.5`、火焰附加 `80*lvl` tick、横扫比例 `1-1/(lvl+1)`
+- 效率：`speed += lvl²+1`（仅对有效工具）
+- 生物掉落改走 `entities/*.json`（`killed_by_player` 由 `recentlyHit` 提供），
+  内建 `MobType::drops` 降级为表缺失时的兜底
+
+**仍未实现**：耐久消耗与耐久附魔/经验修补（当前工具根本不会掉耐久）；
 铁砧（合并/命名/修复）；`set_nbt`（ItemStack 完整 NBT）；
+水下呼吸/水下速掘/深海探索者/冰霜行者；
 生物掉落仍走 `mob_types.hpp` 的内建表而非 `entities/*.json`；
 矿车箱（`abandoned_mineshaft` 的 `EntityMinecartChest`）因缺矿车实体未接；
 `structure_template.hpp` 的 `resolve_state` 不解析 chest 的 `facing` 属性

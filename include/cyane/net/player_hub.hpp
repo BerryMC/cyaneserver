@@ -33,6 +33,9 @@ struct PlayerSnapshot {
     std::uint8_t game_mode{0};
 };
 
+// DamageSource 的分类（保护类附魔按来源给不同权重）
+enum class DamageKind : std::uint8_t { melee, fire, fall, explosion, projectile, magic };
+
 // 待投递给某连接的逻辑消息（未编码），由目标连接在自己的 reactor 线程取出后
 // 调用自身 send_packet，从而各自正确压缩/加密。
 struct HubMessage {
@@ -43,6 +46,12 @@ struct HubMessage {
     float damage{0.0f};  // >0：生物攻击命中（扣血/受伤状态/击退），来源见 damage_from_x/z
     double damage_from_x{0.0};
     double damage_from_z{0.0};
+    // DamageSource 的分类位（保护类附魔按来源给不同权重）
+    bool damage_fire{false};
+    bool damage_fall{false};
+    bool damage_explosion{false};
+    bool damage_projectile{false};
+    std::uint32_t damage_attacker{0};  // 攻击者实体 id（荆棘反伤用）
     int experience{0};  // >0：拾取经验球累加经验
     bool tp_flag{false};
     double tp_x{0.0};
@@ -136,15 +145,26 @@ public:
     }
 
     // 生物攻击命中：要求目标连接扣血 + 受伤反馈（由对方 reactor 线程执行）
-    bool send_damage(std::uint32_t target_id, float amount, double from_x, double from_z) {
+    bool send_damage(std::uint32_t target_id, float amount, double from_x, double from_z,
+                     DamageKind kind = DamageKind::melee, std::uint32_t attacker = 0) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = players_.find(target_id);
         if (it == players_.end()) {
             return false;
         }
+        HubMessage message{.packet_id = 0,
+                           .payload = Bytes{},
+                           .gamemode = -1,
+                           .damage = amount,
+                           .damage_from_x = from_x,
+                           .damage_from_z = from_z};
+        message.damage_fire = kind == DamageKind::fire;
+        message.damage_fall = kind == DamageKind::fall;
+        message.damage_explosion = kind == DamageKind::explosion;
+        message.damage_projectile = kind == DamageKind::projectile;
+        message.damage_attacker = attacker;
         std::lock_guard<std::mutex> mlock(it->second->mailbox_mutex);
-        it->second->mailbox.push_back(
-            HubMessage{0, Bytes{}, false, -1, amount, from_x, from_z});
+        it->second->mailbox.push_back(std::move(message));
         return true;
     }
 
@@ -157,7 +177,7 @@ public:
         }
         std::lock_guard<std::mutex> mlock(it->second->mailbox_mutex);
         it->second->mailbox.push_back(
-            HubMessage{0, Bytes{}, false, -1, 0.0f, 0.0, 0.0, amount});
+            HubMessage{.packet_id = 0, .payload = Bytes{}, .gamemode = -1, .experience = amount});
         return true;
     }
 

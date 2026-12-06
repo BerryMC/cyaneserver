@@ -183,6 +183,9 @@ struct ToolInfo {
     }
 }
 
+// ItemStack.getDestroySpeed：效率附魔在正确工具类别上额外加成
+//   Block.getPlayerRelativeBlockHardness 里用的是 `speed*speed + 1` 形式的效率二次加成，
+//   见下方 dig_duration_ms；这里返回材质基础倍率（不含效率）
 [[nodiscard]] inline float tool_dig_speed(std::uint16_t block_id, std::int16_t item_id) noexcept {
     const auto info = tool_of(item_id);
     const float speed = dig_speed_multiplier(item_id);
@@ -194,11 +197,30 @@ struct ToolInfo {
     return 1.0f;
 }
 
-[[nodiscard]] inline float dig_duration_ms(std::uint16_t block_id, std::int16_t held_item, bool can_harvest) noexcept {
+// EnchantmentDigging：效率附魔的挖掘加速。
+// 原版 Block.getPlayerRelativeBlockHardness 里：
+//   f = player.getDigSpeed(state)（含 efficiency 的平方项）
+//   实际用 f / hardness / 30 得到每 tick 进度，efficiency 的效果是
+//   `digSpeed += level*level + 1`，因此这里直接换算成倍率返回。
+[[nodiscard]] inline float efficiency_bonus(std::int32_t level) noexcept {
+    if (level <= 0) {
+        return 0.0f;
+    }
+    // 原版：speed += level * level + 1（仅当该工具对该方块有效）
+    return static_cast<float>(level) * static_cast<float>(level) + 1.0f;
+}
+
+// 带效率附魔的挖掘耗时：efficiency 只在工具对该方块有效时加成
+[[nodiscard]] inline float dig_duration_ms(std::uint16_t block_id, std::int16_t held_item,
+                                            bool can_harvest,
+                                            std::int32_t efficiency_level = 0) noexcept {
     const float hardness = world::block_hardness(block_id);
     if (hardness < 0.0f) return 1e9f;
     if (hardness == 0.0f) return 50.0f;
-    const float speed = tool_dig_speed(block_id, held_item);
+    // tool_dig_speed 只返回“正确工具”的材质倍率（否则 1.0），效率加成只对有效工具生效
+    const float base_speed = tool_dig_speed(block_id, held_item);
+    const float speed = base_speed > 1.0f ? base_speed + efficiency_bonus(efficiency_level)
+                                          : base_speed;
     const float damage_per_tick = speed / hardness / (can_harvest ? 30.0f : 100.0f);
     if (damage_per_tick >= 1.0f) return 50.0f;
     const float total_ticks = std::ceil(1.0f / damage_per_tick);

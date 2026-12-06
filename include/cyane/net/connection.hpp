@@ -25,6 +25,7 @@
 #include "cyane/proto/play_fields.hpp"
 #include "cyane/entity/player_manager.hpp"
 #include "cyane/item/crafting.hpp"
+#include "cyane/item/enchant_combat.hpp"
 #include "cyane/item/enchant_table.hpp"
 #include "cyane/item/player_inventory.hpp"
 #include "cyane/net/slot_click.hpp"
@@ -234,6 +235,8 @@ private:
 
     // 生物攻击/爆炸命中玩家：扣血、受伤状态、击退、致死（由 mailbox 投递到本线程执行）
     void apply_damage(float amount, double from_x, double from_z);
+    void apply_damage(float amount, double from_x, double from_z,
+                      const item::enchant::DamageSource& source);
     void kill_player();
     void respawn_player();
     // 掉落物：生成、给自己补发已有、拾取入包
@@ -339,6 +342,8 @@ private:
     // 玩家经验（Bar、Level、TotalExperience）
     float experience_{0.0f};
     int experience_level_{0};
+    // 荆棘本次反伤值（>0 表示本 tick 应反伤攻击者）
+    float thorns_reflect_{0.0f};
     int experience_total_{0};
 
     // 玩家背包（windowId=0，46 槽）与当前选中热区栏槽（0..8）

@@ -928,7 +928,28 @@ void Server::tick() {
             // 掉落（onDeath 立即掉落；玩家击杀与自然环境死亡统一走这里，避免双份）
             // EntityLivingBase.onDeath：canDropLoot() && doMobLoot
             const bool mob_loot = world_info_.game_rules.get_bool("doMobLoot");
-            if (species && mob_loot && item_drops_ != nullptr) {
+            // EntityLiving.dropLoot → LootTableList.ENTITIES_<name>：
+            // killed_by_player 条件由 MobDeath.by_player 提供（recentlyHit > 0）
+            const auto drop_table_name = [&] {
+                std::string name{"minecraft:entities/"};
+                name += species->name;
+                return name;
+            };
+            if (species && mob_loot && loot_tables_ != nullptr && item_drops_ != nullptr &&
+                loot_tables_->find(drop_table_name()) != nullptr) {
+                static thread_local world::gen::JavaRandom loot_rand{std::random_device{}()};
+                world::loot::LootContext ctx;
+                ctx.killer_is_player = death.by_player;
+                ctx.has_living_killer = death.by_player;
+                for (const auto& stack :
+                     loot_tables_->generate(drop_table_name(), loot_rand, ctx)) {
+                    if (stack.empty()) {
+                        continue;
+                    }
+                    const auto [vx, vy, vz] = net::throw_velocity();
+                    spawn_drop_world(death.x, death.y, death.z, stack, vx, vy, vz);
+                }
+            } else if (species && mob_loot && item_drops_ != nullptr) {
                 static thread_local std::mt19937 drop_engine{std::random_device{}()};
                 for (const auto& drop : species->drops) {
                     if (drop.item_id == 0) {
@@ -1262,7 +1283,8 @@ void Server::tick_end_dragon() {
             const double dz = p.z - cloud.z;
             if (dx * dx + dy * dy + dz * dz <= r * r) {
                 // MobEffects.INSTANT_DAMAGE 1 级：6 点
-                hub_->send_damage(p.entity_id, 6.0f, cloud.x, cloud.z);
+                hub_->send_damage(p.entity_id, 6.0f, cloud.x, cloud.z,
+                                  net::DamageKind::magic);
             }
         }
     }

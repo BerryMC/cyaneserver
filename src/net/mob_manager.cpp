@@ -640,8 +640,9 @@ MobTickResult MobManager::tick(world::World& world, std::span<const PlayerSnapsh
                         experience = 1 + std::uniform_int_distribution<int>(0, 2)(passive_rand);
                     }
                 }
-                result.deaths.push_back(
-                    MobDeath{mob.entity_id, mob.type, mob.pos.x, mob.pos.y, mob.pos.z, false, experience});
+                result.deaths.push_back(MobDeath{mob.entity_id, mob.type, mob.pos.x, mob.pos.y,
+                                                 mob.pos.z, false, experience,
+                                                 mob.recently_hit > 0});
             }
             --mob.death_timer;
             if (mob.death_timer < 0) {

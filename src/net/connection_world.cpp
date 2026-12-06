@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "connection_detail.hpp"
+#include "cyane/item/enchant_combat.hpp"
 #include "cyane/net/packet_writers.hpp"
 #include "cyane/core/log.hpp"
 #include "cyane/item/item_traits.hpp"
@@ -104,11 +105,14 @@ bool Connection::handle_play_digging(ByteSpan payload) {
         dig_start_ms_ = now_ms_;
         last_break_stage_ = 0;
         const auto prev_state = context_.world != nullptr ? context_.world->block_at(bx, by, bz) : world::kStateAir;
-        const auto held_id = inventory_.hotbar_item(selected_slot_).id;
+        const auto held = inventory_.hotbar_item(selected_slot_);
+        const auto held_id = held.id;
         const auto rule = world::harvest_rule(world::block_id(prev_state));
         const auto tool = item::tool_of(held_id);
         const bool can_harvest = !rule.needs_pickaxe || (tool.kind == item::ToolKind::pickaxe && static_cast<std::uint8_t>(tool.tier) >= rule.min_tier);
-        dig_duration_ms_ = item::dig_duration_ms(world::block_id(prev_state), held_id, can_harvest);
+        dig_duration_ms_ = item::dig_duration_ms(
+            world::block_id(prev_state), held_id, can_harvest,
+            item::enchant::level_of(held, 32));  // 效率
 
         if (context_.hub != nullptr) {
             const auto cpos = world::ChunkPos::from_world(bx, bz);

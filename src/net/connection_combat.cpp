@@ -5,6 +5,7 @@
 #include <random>
 
 #include "cyane/core/log.hpp"
+#include "cyane/item/enchant_combat.hpp"
 #include "cyane/net/packet_writers.hpp"
 #include "cyane/item/item_traits.hpp"
 #include "cyane/item/item_tools.hpp"
@@ -112,9 +113,25 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
         });
         const bool crit = outcome.crit;
         const bool sweeping = outcome.sweeping;
+        const auto held = inventory_.hotbar_item(selected_slot_);
+        // 生物类别决定亡灵杀手 / 节肢杀手是否生效
+        const auto target_creature = [&]() -> item::enchant::Creature {
+            if (const auto mob = context_.mobs->by_id(static_cast<std::uint32_t>(*target))) {
+                if (const auto species = world::mob_type(mob->type)) {
+                    return static_cast<item::enchant::Creature>(species->creature);
+                }
+            }
+            return item::enchant::Creature::undefined;
+        }();
+        const auto creature = target_creature;
         const float base_damage = item::attack_damage(held_id) * (0.2f + cooled * cooled * 0.8f);
-        const float damage = crit ? base_damage * 1.5f : base_damage;
-        const float knockback = outcome.knockback;
+        // EnchantmentHelper.getModifierForCreature：锋利/亡灵杀手/节肢杀手的加伤
+        const float enchant_damage = item::enchant::damage_bonus(held, creature);
+        const float damage =
+            (crit ? base_damage * 1.5f : base_damage) + enchant_damage;
+        // 击退附魔（EnchantmentKnockback：knockbackModifier += level）
+        const auto knockback_level = item::enchant::level_of(held, 19);
+        const float knockback = outcome.knockback + static_cast<float>(knockback_level) * 0.5f;
 
         const auto hurt = context_.mobs->damage(static_cast<std::uint32_t>(*target), damage,
                                                 player_pos_.x, player_pos_.z, knockback, true);
@@ -159,7 +176,11 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
                     if (ddx * ddx + ddy * ddy + ddz * ddz >= 9.0) {
                         continue;
                     }
-                    (void)context_.mobs->damage(other.entity_id, 1.0f, player_pos_.x,
+                    // EntityPlayer.attackTargetEntityWithCurrentItem：
+                    // 横扫伤害 = 1.0 * sweepingRatio，等级 0 时 ratio=0 → 无伤害只击退
+                    const auto sweep = item::enchant::sweeping_ratio(
+                        item::enchant::level_of(held, 22));
+                    (void)context_.mobs->damage(other.entity_id, sweep, player_pos_.x,
                                                 player_pos_.z, 0.4f, true);
                 }
             }
@@ -169,6 +190,12 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
                                        static_cast<std::int32_t>(player_pos_.y),
                                        static_cast<std::int32_t>(player_pos_.z), 1.0f, 1.0f);
             send_packet(proto::play_cb::kSoundEffect, sweep_sound.data());
+        }
+        // EnchantmentFireAspect.onEntityDamaged：每个等级 +4 秒（80 tick）
+        if (const auto fire_level = item::enchant::level_of(held, 20); fire_level > 0) {
+            if (context_.mobs != nullptr) {
+                context_.mobs->ignite(static_cast<std::uint32_t>(*target), 80 * fire_level);
+            }
         }
         if (crit) {
             ByteWriter crit_sound;
@@ -257,6 +284,11 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
 }
 
 void Connection::apply_damage(float amount, double from_x, double from_z) {
+    apply_damage(amount, from_x, from_z, {});  // 无来源特化
+}
+
+void Connection::apply_damage(float amount, double from_x, double from_z,
+                              const item::enchant::DamageSource& source) {
     if (dead_ || context_.game_mode == proto::game_mode::kCreative ||
         context_.game_mode == proto::game_mode::kSpectator) {
         return;  // 创造/旁观模式无敌（vanilla capabilities.disableDamage）
@@ -267,6 +299,30 @@ void Connection::apply_damage(float amount, double from_x, double from_z) {
         armor += item::armor_points(inventory_.slot(i).id);
     }
     amount = item::damage_after_armor(amount, armor, 0.0f);
+    // EnchantmentHelper.getEnchantmentModifierDamage：保护类附魔的额外减免
+    // （CombatRules.getDamageAfterMagicAbsorb）
+    {
+        std::vector<item::ItemStack> worn;
+        worn.reserve(4);
+        for (std::size_t i = 5; i <= 8; ++i) {
+            worn.push_back(inventory_.slot(i));
+        }
+        const auto modifier = item::enchant::protection_modifier(worn, source);
+        if (modifier > 0) {
+            amount = item::enchant::damage_after_magic_absorb(amount,
+                                                              static_cast<float>(modifier));
+        }
+        // 荆棘（EnchantmentThorns.onUserHurt）：按等级概率反伤，失败也会磨 1 点护甲
+        const auto thorns = item::enchant::max_level_of(worn, 7);
+        if (thorns > 0) {
+            static thread_local world::gen::JavaRandom thorns_rand{std::random_device{}()};
+            if (item::enchant::thorns_should_hit(thorns, thorns_rand)) {
+                // 反伤通过 Server 施加在攻击者身上（这里只知道坐标，由 handle 层负责）
+                thorns_reflect_ = static_cast<float>(
+                    item::enchant::thorns_damage(thorns, thorns_rand));
+            }
+        }
+    }
     // EntityLivingBase.attackEntityFrom 的受伤冷却：
     // hurtResistantTime > max/2（=10）时，伤害不高于上次则完全免疫，否则只补差值；
     // 否则重置冷却并按全额结算。

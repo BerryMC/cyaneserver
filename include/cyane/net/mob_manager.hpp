@@ -193,6 +193,8 @@ struct MobDeath {
     double z{0.0};
     bool despawn{false};  // true = 消失（despawn/死亡动画结束），只发 DestroyEntities
     int experience{0};    // 死亡时掉落的经验点数
+    // EntityLivingBase.recentlyHit > 0：被玩家打过 → 掉落表里的 killed_by_player 生效
+    bool by_player{false};
 };
 
 struct MobSound {
@@ -296,6 +298,17 @@ public:
 
     // 击杀末影龙（/kill）：直接进入死亡序列
     void kill_dragon();
+
+    // Entity.setFire(ticks)：设置着火时间（EnchantmentFireAspect 用）
+    void ignite(std::uint32_t id, std::int32_t ticks) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& mob : mobs_) {
+            if (mob.entity_id == id) {
+                mob.fire_ticks = std::max(mob.fire_ticks, ticks);
+                return;
+            }
+        }
+    }
 
     // 末地水晶：在龙战初始化时按 WorldGenSpikes 的位置登记
     void spawn_crystal(std::uint32_t entity_id, double x, double y, double z);

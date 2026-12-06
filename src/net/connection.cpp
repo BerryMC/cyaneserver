@@ -203,7 +203,18 @@ void Connection::drain_mailbox() {
             continue;
         }
         if (msg.damage > 0.0f) {
-            apply_damage(msg.damage, msg.damage_from_x, msg.damage_from_z);
+            item::enchant::DamageSource source;
+            source.fire = msg.damage_fire;
+            source.fall = msg.damage_fall;
+            source.explosion = msg.damage_explosion;
+            source.projectile = msg.damage_projectile;
+            apply_damage(msg.damage, msg.damage_from_x, msg.damage_from_z, source);
+            // 荆棘反伤：EnchantmentThorns.onUserHurt 会把伤害打回攻击者
+            if (thorns_reflect_ > 0.0f && msg.damage_attacker != 0 && context_.mobs != nullptr) {
+                (void)context_.mobs->damage(msg.damage_attacker, thorns_reflect_,
+                                            player_pos_.x, player_pos_.z, 0.4f, true);
+            }
+            thorns_reflect_ = 0.0f;
             continue;
         }
         if (msg.experience > 0) {

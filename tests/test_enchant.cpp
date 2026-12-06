@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "cyane/item/enchant_random.hpp"
+#include "cyane/item/enchant_combat.hpp"
 #include "cyane/item/enchant_table.hpp"
 #include "cyane/item/enchantment.hpp"
 #include "cyane/item/item_names.hpp"
@@ -486,4 +487,211 @@ CYANE_TEST(enchant_table_list_deterministic_and_book_trims) {
         }
     }
     CYANE_CHECK(differs);
+}
+
+// EnchantmentDamage.calcDamageByCreature：锋利/亡灵杀手/节肢杀手
+CYANE_TEST(enchant_combat_damage_bonus) {
+    // 锋利每级 +0.5，1 级 +1.0
+    auto sharp1 = std::make_shared<item::ItemExtra>();
+    sharp1->enchants.push_back(item::EnchantedEntry{16, 1});
+    const item::ItemStack sword{276, 1, 0, sharp1};
+    CYANE_CHECK_NEAR(item::enchant::damage_bonus(sword, item::enchant::Creature::undefined),
+                     1.0f, 1e-6);
+
+    auto sharp5 = std::make_shared<item::ItemExtra>();
+    sharp5->enchants.push_back(item::EnchantedEntry{16, 5});
+    const item::ItemStack strong{276, 1, 0, sharp5};
+    CYANE_CHECK_NEAR(item::enchant::damage_bonus(strong, item::enchant::Creature::undefined),
+                     3.0f, 1e-6);  // 1 + 4*0.5
+
+    // 亡灵杀手：对亡灵 level*2.5，对其他为 0
+    auto smite = std::make_shared<item::ItemExtra>();
+    smite->enchants.push_back(item::EnchantedEntry{17, 3});
+    const item::ItemStack smiter{276, 1, 0, smite};
+    CYANE_CHECK_NEAR(item::enchant::damage_bonus(smiter, item::enchant::Creature::undead),
+                     7.5f, 1e-6);
+    CYANE_CHECK_NEAR(item::enchant::damage_bonus(smiter, item::enchant::Creature::undefined),
+                     0.0f, 1e-6);
+
+    // 节肢杀手：只对节肢
+    auto bane = std::make_shared<item::ItemExtra>();
+    bane->enchants.push_back(item::EnchantedEntry{18, 2});
+    const item::ItemStack baner{276, 1, 0, bane};
+    CYANE_CHECK_NEAR(item::enchant::damage_bonus(baner, item::enchant::Creature::arthropod),
+                     5.0f, 1e-6);
+    CYANE_CHECK_NEAR(item::enchant::damage_bonus(baner, item::enchant::Creature::undead),
+                     0.0f, 1e-6);
+
+    // 无附魔为 0
+    CYANE_CHECK_NEAR(item::enchant::damage_bonus(item::ItemStack{276, 1, 0},
+                                                 item::enchant::Creature::undead),
+                     0.0f, 1e-6);
+}
+
+// 保护类：按来源给不同权重，封顶 20
+CYANE_TEST(enchant_combat_protection_modifier) {
+    auto make_armor = [](std::vector<item::EnchantedEntry> entries) {
+        auto payload = std::make_shared<item::ItemExtra>();
+        payload->enchants = std::move(entries);
+        return item::ItemStack{310, 1, 0, payload};
+    };
+
+    const std::vector<item::ItemStack> plain{make_armor({{0, 4}})};
+    item::enchant::DamageSource melee;
+    CYANE_CHECK_EQ(item::enchant::protection_modifier(plain, melee), 4);
+
+    // 火焰保护对火焰伤害翻倍，对其他为 0
+    const std::vector<item::ItemStack> fired{make_armor({{1, 3}})};
+    item::enchant::DamageSource fire;
+    fire.fire = true;
+    CYANE_CHECK_EQ(item::enchant::protection_modifier(fired, fire), 6);
+    CYANE_CHECK_EQ(item::enchant::protection_modifier(fired, melee), 0);
+
+    // 摔落保护 ×3
+    const std::vector<item::ItemStack> fall{make_armor({{2, 4}})};
+    item::enchant::DamageSource falling;
+    falling.fall = true;
+    CYANE_CHECK_EQ(item::enchant::protection_modifier(fall, falling), 12);
+
+    // 爆炸/弹射 ×2
+    const std::vector<item::ItemStack> blast{make_armor({{3, 2}})};
+    item::enchant::DamageSource explosion;
+    explosion.explosion = true;
+    CYANE_CHECK_EQ(item::enchant::protection_modifier(blast, explosion), 4);
+
+    // 四件装备叠加
+    const std::vector<item::ItemStack> full{make_armor({{0, 2}}), make_armor({{0, 2}}),
+                                            make_armor({{0, 2}}), make_armor({{0, 2}})};
+    CYANE_CHECK_EQ(item::enchant::protection_modifier(full, melee), 8);
+
+    // 魔法伤害（canHarmInCreative）不给减免
+    item::enchant::DamageSource magic;
+    magic.magic = true;
+    CYANE_CHECK_EQ(item::enchant::protection_modifier(full, magic), 0);
+}
+
+// CombatRules 的两个减免公式
+CYANE_TEST(enchant_combat_absorb_formulas) {
+    // getDamageAfterMagicAbsorb：damage * (1 - clamp(m,0,20)/25)
+    CYANE_CHECK_NEAR(item::enchant::damage_after_magic_absorb(20.0f, 0.0f), 20.0f, 1e-6);
+    CYANE_CHECK_NEAR(item::enchant::damage_after_magic_absorb(20.0f, 5.0f), 16.0f, 1e-6);
+    // modifier 被钳到 20 → 20 * (1 - 20/25) = 4
+    CYANE_CHECK_NEAR(item::enchant::damage_after_magic_absorb(20.0f, 25.0f), 4.0f, 1e-6);
+    CYANE_CHECK_NEAR(item::enchant::damage_after_magic_absorb(25.0f, 20.0f), 5.0f, 1e-6);
+
+    // getDamageAfterAbsorb：护甲越高减免越多，且下限是 armor*0.2
+    CYANE_CHECK_NEAR(item::enchant::damage_after_absorb(10.0f, 0.0f, 0.0f), 10.0f, 1e-6);
+    const auto reduced = item::enchant::damage_after_absorb(10.0f, 20.0f, 0.0f);
+    CYANE_CHECK(reduced < 10.0f);
+    CYANE_CHECK(reduced > 0.0f);
+    // 高伤害穿透护甲：f1 被钳到 armor*0.2
+    const auto huge = item::enchant::damage_after_absorb(100.0f, 20.0f, 0.0f);
+    CYANE_CHECK_NEAR(huge, 100.0f * (1.0f - 4.0f / 25.0f), 1e-4);
+}
+
+// 荆棘：等级 0 永不触发；伤害 1..4，超过 10 级为 level-10
+CYANE_TEST(enchant_combat_thorns) {
+    world::gen::JavaRandom rand{12345};
+    CYANE_CHECK(!item::enchant::thorns_should_hit(0, rand));
+
+    // 等级 3：期望触发率约 45%
+    world::gen::JavaRandom hit_rand{99};
+    int hits = 0;
+    for (int i = 0; i < 2000; ++i) {
+        if (item::enchant::thorns_should_hit(3, hit_rand)) {
+            ++hits;
+        }
+    }
+    CYANE_CHECK(hits > 700 && hits < 1100);  // 0.45 * 2000 = 900
+
+    // 伤害公式
+    world::gen::JavaRandom dmg_rand{7};
+    for (int i = 0; i < 50; ++i) {
+        const auto value = item::enchant::thorns_damage(2, dmg_rand);
+        CYANE_CHECK(value >= 1 && value <= 4);
+    }
+    CYANE_CHECK_EQ(item::enchant::thorns_damage(15, dmg_rand), 5);  // 15-10
+}
+
+// 横扫比例：1 - 1/(level+1)
+CYANE_TEST(enchant_combat_sweeping_ratio) {
+    CYANE_CHECK_NEAR(item::enchant::sweeping_ratio(0), 0.0f, 1e-6);
+    CYANE_CHECK_NEAR(item::enchant::sweeping_ratio(1), 0.5f, 1e-6);
+    CYANE_CHECK_NEAR(item::enchant::sweeping_ratio(3), 0.75f, 1e-6);
+}
+
+// level_of / max_level_of
+CYANE_TEST(enchant_combat_level_lookup) {
+    auto payload = std::make_shared<item::ItemExtra>();
+    payload->enchants.push_back(item::EnchantedEntry{16, 3});
+    payload->enchants.push_back(item::EnchantedEntry{34, 2});
+    const item::ItemStack stack{276, 1, 0, payload};
+    CYANE_CHECK_EQ(item::enchant::level_of(stack, 16), 3);
+    CYANE_CHECK_EQ(item::enchant::level_of(stack, 34), 2);
+    CYANE_CHECK_EQ(item::enchant::level_of(stack, 35), 0);
+    CYANE_CHECK_EQ(item::enchant::level_of(item::ItemStack{276, 1, 0}, 16), 0);
+
+    auto other = std::make_shared<item::ItemExtra>();
+    other->enchants.push_back(item::EnchantedEntry{16, 5});
+    const std::vector<item::ItemStack> set{stack, item::ItemStack{311, 1, 0, other}};
+    CYANE_CHECK_EQ(item::enchant::max_level_of(set, 16), 5);
+    CYANE_CHECK_EQ(item::enchant::max_level_of(set, 34), 2);
+}
+
+// 效率附魔：只对有效工具加成，且是 speed += level^2+1 而不是乘法
+CYANE_TEST(enchant_combat_efficiency) {
+    constexpr std::uint16_t kStone = 1;          // 石头方块
+    constexpr std::int16_t kDiamondPick = 278;   // 钻石镐
+
+    const auto base = item::dig_duration_ms(kStone, kDiamondPick, true, 0);
+    const auto eff1 = item::dig_duration_ms(kStone, kDiamondPick, true, 1);
+    const auto eff3 = item::dig_duration_ms(kStone, kDiamondPick, true, 3);
+    CYANE_CHECK(eff1 <= base);
+    CYANE_CHECK(eff3 <= eff1);
+
+    // 空手/无效工具：效率不起作用
+    const auto hand_base = item::dig_duration_ms(kStone, 0, true, 0);
+    const auto hand_eff = item::dig_duration_ms(kStone, 0, true, 5);
+    CYANE_CHECK_NEAR(hand_eff, hand_base, 1e-3);
+
+    // 加成公式本身
+    CYANE_CHECK_NEAR(item::efficiency_bonus(0), 0.0f, 1e-6);
+    CYANE_CHECK_NEAR(item::efficiency_bonus(1), 2.0f, 1e-6);  // 1*1+1
+    CYANE_CHECK_NEAR(item::efficiency_bonus(3), 10.0f, 1e-6); // 3*3+1
+}
+
+// 生物掉落走 entities/*.json：真实资产里有对应的表，且 killed_by_player 门控生效
+CYANE_TEST(enchant_combat_mob_loot_tables) {
+    world::loot::LootTableManager manager{
+        [](std::string_view name) -> std::optional<std::int16_t> {
+            const auto id = item::item_id_by_name(name);
+            return id < 0 ? std::nullopt : std::optional<std::int16_t>(id);
+        }};
+    CYANE_CHECK_EQ(manager.load_directory("assets/minecraft/loot_tables"), std::size_t{82});
+
+    // 本项目建模的生物都应有掉落表
+    for (const char* name : {"zombie", "skeleton", "spider", "creeper", "pig", "cow", "sheep",
+                             "chicken"}) {
+        std::string table{"minecraft:entities/"};
+        table += name;
+        CYANE_CHECK(manager.find(table) != nullptr);
+    }
+
+    // 僵尸：被玩家击杀时才有铁锭/装备（killed_by_player 池）
+    std::size_t mob_kill_items = 0;
+    std::size_t player_kill_items = 0;
+    for (int seed = 0; seed < 80; ++seed) {
+        world::gen::JavaRandom mob_rand{static_cast<std::uint64_t>(seed)};
+        world::loot::LootContext mob_ctx;
+        mob_kill_items +=
+            manager.generate("minecraft:entities/zombie", mob_rand, mob_ctx).size();
+
+        world::gen::JavaRandom player_rand{static_cast<std::uint64_t>(seed)};
+        world::loot::LootContext player_ctx;
+        player_ctx.killer_is_player = true;
+        player_ctx.has_living_killer = true;
+        player_kill_items +=
+            manager.generate("minecraft:entities/zombie", player_rand, player_ctx).size();
+    }
+    CYANE_CHECK(player_kill_items > mob_kill_items);
 }
