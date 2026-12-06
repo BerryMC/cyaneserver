@@ -35,6 +35,7 @@ inline bool generate_desert_pyramid(BlockTarget& target, JavaRandom& rand,
     using comp::fill_with_blocks;
     using comp::replace_air_and_liquid_downwards;
     using comp::set_block;
+    using comp::set_loot_chest;
 
     // BlockSandStone.EnumType：DEFAULT=0、CHISELED=1、SMOOTH=2
     constexpr std::uint16_t kChiseled = static_cast<std::uint16_t>(kStateSandstone | 1);
@@ -281,10 +282,12 @@ inline bool generate_desert_pyramid(BlockTarget& target, JavaRandom& rand,
     // 偏移 = facing.getXOffset()*2 / getZOffset()*2。
     // 原版 generateChest 用 correctFacing 定朝向并挂战利品表，BlockTarget 只有方块状态，
     // 故落仓库统一的箱子状态。
-    set_block(target, base, kStateChest, 10, -11, 8);
-    set_block(target, base, kStateChest, 12, -11, 10);
-    set_block(target, base, kStateChest, 10, -11, 12);
-    set_block(target, base, kStateChest, 8, -11, 10);
+    // generateChest：放箱子 + setLootTable(LootTableList.CHESTS_DESERT_PYRAMID, rand.nextLong())
+    constexpr std::string_view kTable = "minecraft:chests/desert_pyramid";
+    set_loot_chest(target, base, kStateChest, 10, -11, 8, kTable, static_cast<std::int64_t>(rand.next_long()));
+    set_loot_chest(target, base, kStateChest, 12, -11, 10, kTable, static_cast<std::int64_t>(rand.next_long()));
+    set_loot_chest(target, base, kStateChest, 10, -11, 12, kTable, static_cast<std::int64_t>(rand.next_long()));
+    set_loot_chest(target, base, kStateChest, 8, -11, 10, kTable, static_cast<std::int64_t>(rand.next_long()));
 
     return true;
 }

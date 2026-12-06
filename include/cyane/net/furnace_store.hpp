@@ -157,7 +157,6 @@ public:
 
     static constexpr std::int32_t kCookTicks = 200;
 
-private:
     // FurnaceRecipes.getSmeltingResult：按 (item, metadata) 匹配，输入 data 为 32767 时通配
     [[nodiscard]] static std::optional<item::ItemStack> smelt_result(
         const item::ItemStack& input) {

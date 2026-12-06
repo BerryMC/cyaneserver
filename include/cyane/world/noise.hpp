@@ -39,6 +39,9 @@ public:
         return static_cast<float>(static_cast<std::uint32_t>(next(24))) / static_cast<float>(1U << 24);
     }
 
+    // nextBoolean() = next(1) != 0（java.util.Random.nextBoolean）
+    [[nodiscard]] bool next_boolean() { return next(1) != 0; }
+
     [[nodiscard]] std::uint64_t next_long() {
         // java.util.Random: ((long)next(32) << 32) + next(32)。第二个 next(32)
         // 是有符号 int，不能简单按无符号 OR；在 uint64_t 中做模 2^64 加法。

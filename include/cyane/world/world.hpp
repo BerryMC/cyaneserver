@@ -102,6 +102,9 @@ public:
         generator_.reset();
     }
 
+    // 战利品箱登记回调：结构生成期间调用 emit_loot_chest 的位置会转发到这里
+    void set_loot_chest_callback(gen::LootChestFn fn) { loot_chest_fn_ = std::move(fn); }
+
     void set_end_structure_dir(std::filesystem::path dir) { end_structure_dir_ = std::move(dir); }
 
     // 末影龙死亡后激活返回门：把中央基座重刷为激活态（WorldGenEndPodium(active=true)）
@@ -374,6 +377,8 @@ private:
                 ++spill_written_;
                 (void)self;
             });
+        gen::LootChestFn* loot_sink = loot_chest_fn_ ? &loot_chest_fn_ : nullptr;
+        gen::LootSinkScope loot_scope{loot_sink};
         // 地牢跨区块且需要读邻区块，用回调绕开 World 的互斥量（此处在锁内）
         gen::DungeonTarget dungeon_target{
             .get = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
@@ -464,10 +469,14 @@ private:
             auto sc = std::make_shared<StoredChunk>();
             if (hell_generator_) {
                 world::Chunk chunk{pos};
+                gen::LootChestFn* sink = loot_chest_fn_ ? &loot_chest_fn_ : nullptr;
+                gen::LootSinkScope loot_scope{sink};
                 hell_generator_->generate(pos.x, pos.z, chunk);
                 sc->chunk = std::move(chunk);
             } else if (end_generator_) {
                 world::Chunk chunk{pos};
+                gen::LootChestFn* sink = loot_chest_fn_ ? &loot_chest_fn_ : nullptr;
+                gen::LootSinkScope loot_scope{sink};
                 end_generator_->generate(pos.x, pos.z, chunk);
                 sc->chunk = std::move(chunk);
             } else {
@@ -517,6 +526,7 @@ private:
     // 装饰越界写入的统计（调试/测试用）
     std::size_t spill_written_{0};
     std::size_t spill_dropped_{0};
+    gen::LootChestFn loot_chest_fn_;
     // shared_ptr：release 后 BlockCache 等锁外读者仍可安全持有区块
     std::unordered_map<std::int64_t, std::shared_ptr<StoredChunk>> chunks_;
     ChunkLoader loader_;  // WorldPersistence 注入；ensure_locked 在持锁状态下调用

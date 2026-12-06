@@ -97,7 +97,7 @@ inline void fill_with_air(BlockTarget& target, const comp::ComponentBase& base,
         return false;
     }
     comp::set_block(target, base, state, x, y, z);
-    (void)rand.next_long();
+    (void)static_cast<std::int64_t>(rand.next_long());
     return true;
 }
 
@@ -112,7 +112,8 @@ inline void fill_with_air(BlockTarget& target, const comp::ComponentBase& base,
         return false;
     }
     comp::set_block(target, base, kChestFacingNorth, x, y, z);
-    (void)rand.next_long();
+    // generateChest：setLootTable(LootTableList.CHESTS_JUNGLE_TEMPLE, rand.nextLong())
+    emit_loot_chest(wx, wy, wz, "minecraft:chests/jungle_temple", static_cast<std::int64_t>(rand.next_long()));
     return true;
 }
 

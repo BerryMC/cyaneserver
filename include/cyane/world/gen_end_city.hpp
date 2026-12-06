@@ -167,11 +167,22 @@ struct Piece {
     return local;
 }
 
-// StructureComponentTemplate.addComponentParts：把整份模板按放置设置写进目标。
+// LootTableList.CHESTS_END_CITY_TREASURE：末地城里唯一的战利品表
+// （StructureEndCityPieces.CityTemplate.handleDataMarker 的 "Chest" 分支）
+inline constexpr std::string_view kTableTreasure = "minecraft:chests/end_city_treasure";
+// 模板里的箱子状态带朝向 meta，按方块 id 比较
+inline constexpr std::uint16_t kChestBlockId = block_id(kStateChest);
+
+// StructureComponentTemplate.addComponentParts：把整份模板按放置设置写进目标，再处理数据标记。
 // OVERWRITE 模式（replacedBlock == null）连模板里的空气一起写（用于清空内部）；
-// INSERT 模式（replacedBlock == AIR）跳过空气。structure_block 永不落地——其中包括
-// 承载 Chest / Sentry / Elytra 数据标记的那些格，本生成器只写方块，不生成实体与战利品表。
-[[nodiscard]] inline std::size_t place_piece(BlockTarget& target, const Piece& piece) {
+// INSERT 模式（replacedBlock == AIR）跳过空气。structure_block 永不落地——包括承载
+// Sentry / Elytra 标记的那些格，本生成器不生成实体。
+// "Chest" 标记的处理（handleDataMarker）：标记正下方一格是模板里的箱子方块，给它挂上
+// 掉落表 + 一次 nextLong 种子。1.12.2 的 19 份 endcity 模板里 Chest 标记与箱子方块严格
+// 一一对应（ship 2、fat_tower_top 2、third_floor_c 1），而 tpl::StructureTemplate 不保留
+// 数据标记，故这里直接按「模板里的箱子方块」识别，落点与原版逐格一致。
+[[nodiscard]] inline std::size_t place_piece(BlockTarget& target, const Piece& piece,
+                                            JavaRandom& rand) {
     std::size_t written = 0;
     for (const auto& block : piece.model->blocks) {
         auto x = block.x;
@@ -186,8 +197,15 @@ struct Piece {
             continue;
         }
         const auto state = tpl::transform_state(block.state, tpl::Mirror::none, piece.rotation);
-        target.set(piece.pos[0] + x, piece.pos[1] + y, piece.pos[2] + z, state);
+        const auto wx = piece.pos[0] + x;
+        const auto wy = piece.pos[1] + y;
+        const auto wz = piece.pos[2] + z;
+        target.set(wx, wy, wz, state);
         ++written;
+        if (block_id(block.state) == kChestBlockId) {
+            emit_loot_chest(wx, wy, wz, kTableTreasure,
+                            static_cast<std::int64_t>(rand.next_long()));
+        }
     }
     return written;
 }
@@ -227,11 +245,11 @@ public:
         return true;
     }
 
-    // StructureStart.generateStructure：按组件列表顺序逐块落盘
+    // StructureStart.generateStructure：按组件列表顺序逐块落盘（战利品种子取自同一个 rand）
     [[nodiscard]] std::size_t place(BlockTarget& target) const {
         std::size_t written = 0;
         for (const auto& piece : pieces_) {
-            written += place_piece(target, piece);
+            written += place_piece(target, piece, rand_);
         }
         return written;
     }

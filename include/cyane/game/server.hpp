@@ -27,6 +27,7 @@
 #include "cyane/game/status.hpp"
 #include "cyane/net/net_service.hpp"
 #include "cyane/world/boss_info.hpp"
+#include "cyane/world/loot/loot_table.hpp"
 #include "cyane/world/dragon.hpp"
 #include "cyane/world/end_spikes.hpp"
 #include "cyane/world/world.hpp"
@@ -55,6 +56,7 @@ struct ServerConfig {
     std::string recipe_dir{"assets/minecraft/recipes"};
     // 结构模板目录（assets/minecraft/structures 下的 NBT）
     std::string structure_dir{"assets/minecraft/structures"};
+    std::string loot_table_dir{"assets/minecraft/loot_tables"};
     std::string player_data_dir{"world/playerdata"};  // 原版布局：<world>/playerdata/<uuid>.dat
     int autosave_interval{300};  // 秒；0 = 关闭
     std::string seed{""};  // 种子：支持数字或文本；留空首启时随机，已存在则以 level.dat 为准
@@ -203,6 +205,8 @@ private:
     std::unique_ptr<world::CraftingTableStore> end_crafting_tables_;
     std::unique_ptr<game::WorldPersistence> end_persistence_;
     std::unique_ptr<game::WorldPersistence> persistence_;
+    // 战利品表（三套维度共用一份只读表集）
+    std::shared_ptr<world::loot::LootTableManager> loot_tables_;
     // 末地龙战状态（DragonFightManager 的服务端等价物）
     world::BossInfoServer dragon_boss_{0, "Ender Dragon", world::BossColor::Pink,
                                        world::BossOverlay::Progress};

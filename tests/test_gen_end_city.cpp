@@ -1,9 +1,14 @@
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "cyane/world/blocks.hpp"
 #include "cyane/world/gen_end_city.hpp"
@@ -289,16 +294,82 @@ CYANE_TEST(end_city_place_modes) {
     inserted.blocks[{0, 0, 0}] = kStateStone;
     inserted.blocks[{1, 1, 1}] = kStateStone;
     auto inserted_target = inserted.target();
+    cyane::world::gen::JavaRandom insert_rand{1};
     // 250 格空气 + 2 个 structure_block 被跳过
-    CYANE_CHECK_EQ(ec::place_piece(inserted_target, insert), std::size_t{148});
+    CYANE_CHECK_EQ(ec::place_piece(inserted_target, insert, insert_rand), std::size_t{148});
     CYANE_CHECK_EQ(inserted.at(0, 0, 0), kStateStone);
     CYANE_CHECK_EQ(inserted.at(1, 1, 1), kPurpurPillar);
 
     FakeWorld overwritten;
     overwritten.blocks[{0, 0, 0}] = kStateStone;
     auto overwritten_target = overwritten.target();
-    CYANE_CHECK_EQ(ec::place_piece(overwritten_target, overwrite), std::size_t{398});
+    cyane::world::gen::JavaRandom overwrite_rand{1};
+    CYANE_CHECK_EQ(ec::place_piece(overwritten_target, overwrite, overwrite_rand),
+                   std::size_t{398});
     CYANE_CHECK_EQ(overwritten.at(0, 0, 0), kStateAir);
     CYANE_CHECK_EQ(overwritten.at(1, 1, 1), kPurpurPillar);
     CYANE_CHECK_EQ(block_id(overwritten.at(1, 1, 1)), 202);
+}
+
+// endcity 的战利品箱：每个 "Chest" 数据标记下方一格的箱子挂
+// minecraft:chests/end_city_treasure，且每口箱子恰好消耗一次 nextLong
+CYANE_TEST(end_city_treasure_chests) {
+    cyane::world::gen::TemplateStore store;
+    store.set_root("assets/minecraft/structures");
+
+    FakeWorld world;
+    auto target = world.target();
+    cyane::world::gen::JavaRandom rand{kSeed};
+    ec::Builder builder{store, rand};
+    CYANE_CHECK(builder.ready());
+    CYANE_CHECK(builder.start(kOriginX, kOriginY, kOriginZ, ec::rotation_for_chunk(0, 0)));
+
+    struct Chest {
+        std::int32_t x;
+        std::int32_t y;
+        std::int32_t z;
+        std::string table;
+        std::int64_t seed;
+    };
+    std::vector<Chest> chests;
+    cyane::world::gen::LootChestFn sink = [&chests](std::int32_t x, std::int32_t y,
+                                                   std::int32_t z, std::string_view table,
+                                                   std::int64_t seed) {
+        chests.push_back(Chest{x, y, z, std::string(table), seed});
+    };
+
+    cyane::world::gen::JavaRandom expected = rand;  // 落盘前的随机流副本
+    {
+        cyane::world::gen::LootSinkScope scope{&sink};
+        (void)builder.place(target);
+    }
+
+    // endcity 里带箱子的模板：third_floor_c（宝库 1 口）、fat_tower_top（2 口）、ship（2 口）；
+    // 该种子下还有 1 口 fat_tower_top 的箱子被后置组件整片覆盖成空气（原版同样先挂表再被覆盖）
+    CYANE_CHECK_EQ(chests.size(), std::size_t{6});
+    for (const auto& chest : chests) {
+        CYANE_CHECK_EQ(chest.table, std::string("minecraft:chests/end_city_treasure"));
+        const auto id = block_id(world.at(chest.x, chest.y, chest.z));
+        CYANE_CHECK(id == 54 || id == 0);
+        // 种子 = rand.nextLong()，与备份流逐次对齐
+        CYANE_CHECK_EQ(static_cast<std::uint64_t>(chest.seed), expected.next_long());
+    }
+
+    // 消耗的随机数个数恰好等于箱子数（不多也不少）
+    CYANE_CHECK(std::bit_cast<std::uint64_t>(expected) == std::bit_cast<std::uint64_t>(rand));
+
+    // 城里最终剩下的箱子方块全部登记过（没漏）
+    std::size_t chest_blocks = 0;
+    for (const auto& [pos, state] : world.blocks) {
+        if (block_id(state) != 54) {
+            continue;
+        }
+        ++chest_blocks;
+        const bool registered =
+            std::ranges::any_of(chests, [&pos](const Chest& chest) {
+                return chest.x == pos[0] && chest.y == pos[1] && chest.z == pos[2];
+            });
+        CYANE_CHECK(registered);
+    }
+    CYANE_CHECK_EQ(chest_blocks, std::size_t{5});
 }

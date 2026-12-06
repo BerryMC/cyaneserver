@@ -52,8 +52,10 @@
 // 已知缺口（不影响方块与随机数顺序）：
 //   1. 实体不生成：数据标记 "Mage"（EntityEvoker）/ "Warrior"（EntityVindicator）只把该格
 //      置为空气（与原版 handleDataMarker 的 setBlockState(pos, AIR) 一致），不 spawnEntity；
-//   2. 箱子只写方块（朝向按 rotation.rotate(WEST/EAST/SOUTH/NORTH)），不挂战利品表；
-//      原版 generateChest 会为每口箱子消耗一次 nextLong，这里照抄（见 handle_data_marker）；
+//   2. 箱子按原版 generateChest 处理：写箱子方块（朝向 rotation.rotate(WEST/EAST/SOUTH/NORTH)）
+//      并登记掉落表 minecraft:chests/woodland_mansion，种子取一次 nextLong（见
+//      handle_data_marker）。注意数据标记只有 MansionPack 能解析，走 TemplateStore 的重载
+//      拿不到标记，因此那条路径既不写箱子也不消耗随机数；
 //   3. WoodlandMansion.Start.generateStructure 末尾"地基补圆石"需要按区块包围盒逐列判断
 //      上方是否非空气，属于 MapGen 层，本文件不实现；
 //   4. 方块朝向沿用既有基础设施的两处限制（与 gen_end_city.hpp / gen_fossil.hpp 一致）：
@@ -263,9 +265,10 @@ struct BlockPos {
 // Blocks.CHEST（54）：BlockChest.getMetaFromState = facing.getHorizontalIndex()
 inline constexpr std::uint16_t kChestId = static_cast<std::uint16_t>(54);
 
+// BlockChest.getMetaFromState：meta = FACING.getIndex()，即 EnumFacing 的序数
+// （NORTH=2 SOUTH=3 WEST=4 EAST=5），不是 getHorizontalIndex
 [[nodiscard]] constexpr std::uint16_t chest_state(Facing facing) noexcept {
-    return static_cast<std::uint16_t>((kChestId << 4) |
-                                      static_cast<std::uint16_t>(horizontal_index(facing) & 0xF));
+    return static_cast<std::uint16_t>((kChestId << 4) | static_cast<std::uint16_t>(facing));
 }
 
 // Template.BlockInfo 里的 structure_block + tileentityData{mode=DATA, metadata=<name>}
@@ -898,8 +901,8 @@ namespace detail {
     return box;
 }
 
-// MansionTemplate.handleDataMarker：箱子按 rotation 定向；Mage/Warrior 只清空该格
-// （原版还会 spawnEntity，本实现不生成实体）。
+// MansionTemplate.handleDataMarker：箱子按 rotation 定向并挂上战利品表；
+// Mage/Warrior 只清空该格（原版还会 spawnEntity，本实现不生成实体）。
 inline bool handle_data_marker(BlockTarget& target, JavaRandom& rand, std::string_view function,
                                tpl::Rotation rotation, std::int32_t x, std::int32_t y,
                                std::int32_t z) {
@@ -921,7 +924,10 @@ inline bool handle_data_marker(BlockTarget& target, JavaRandom& rand, std::strin
         }
         const auto state = chest_state(facing);
         target.set(x, y, z, state);
-        (void)rand.next_long();  // TileEntityChest.setLootTable(..., randomIn.nextLong())
+        // TileEntityChest.setLootTable(LootTableList.CHESTS_WOODLAND_MANSION, rand.nextLong())
+        // （JavaRandom 以 uint64 承载 long 的位模式，落到表种子里保持同一组比特）
+        emit_loot_chest(x, y, z, "minecraft:chests/woodland_mansion",
+                        static_cast<std::int64_t>(rand.next_long()));
         return true;
     }
     if (function == "Mage" || function == "Warrior") {

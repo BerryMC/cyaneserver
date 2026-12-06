@@ -58,7 +58,7 @@
 
 | ID | 区域 | 位置 | 原版参照 | 问题 | 状态 |
 |---|---|---|---|---|---|
-| LOOT-03 | 战利品 | `loot_table.hpp` 注册表 | `EnchantRandomly/EnchantWithLevels/SetNBT/SetAttributes` | 4 个函数已注册为 Noop + 加载告警；真正生效依赖缺失的附魔表 / ItemStack NBT / 属性修饰符 | 部分（阻塞） |
+| LOOT-03 | 战利品 | `loot_table.hpp` 注册表 | `EnchantRandomly/EnchantWithLevels/SetNBT` | 3 个函数注册为 Noop + 加载告警；真正生效依赖缺失的附魔表 / ItemStack NBT。82 张表全部可加载，13 个箱子表已接到结构生成 | 部分（阻塞） |
 | COMBAT-03 | 战斗 | `combat_rules.hpp` | `EntityPlayer.java:1396-1500` | 爆击/疾跑击退/横扫全部实现（含音效），fallDistance 与逐 tick 位移由移动包维护 | 已修 `977c48c` |
 | AI-11 | 经验球 | `src/net/xp_orb.cpp` | `EntityXPOrb.java:239`、`EntityPlayer.java` | 拾取冷却 xpCooldown 已实现（拾取置 2、每 tick 递减，同周期每人只吃一个）；新增 xp_orbs_respect_pickup_cooldown | 已修 |
 | SYS-03e | 规则 | `server.cpp` | `GameRules.java` | doTileDrops / doMobLoot / mobGriefing 已接线；其余 13 条对应的功能尚未实现 | 部分 `c055ece` |
@@ -362,5 +362,33 @@ WorldPersistence，`set_end_generator` 用末地地形 + 末地城；
 末地水晶的光束渲染、`Teleporter.destinationCoordinateCache`、龙的重生序列
 （需要 4 个水晶 + 200 tick 的 DragonSpawnManager）。
 
-**仍未实现**：各结构的箱子战利品表内容、刷怪笼 TileEntity、村民/女巫实体。
+**战利品表已接线**（`loot_table.hpp` + `tools/extract_loot_tables.py`）：
+- 从 `server.jar` 提取 82 张表到 `assets/minecraft/loot_tables`（配置键 `loot_table_dir`）
+- 服务器启动载入全部表，三套维度的 `ContainerStore` 共享同一份只读表集
+- 结构生成期通过 `gen::LootSinkScope`（作用域 sink）登记 `(pos, table, seed)`，
+  seed 来自生成 RNG 的 `rand.nextLong()`（对齐 `TileEntityChest.setLootTable`）
+- 首次打开箱子时按 `LootTable.fillInventory` 填充：
+  `getEmptySlotsRandomized` + `shuffleItems`（含拆堆）+ `Collections.shuffle`
+- 已接表：地牢 `simple_dungeon`、沙漠神殿 `desert_pyramid`、丛林神庙 `jungle_temple`、
+  下界要塞 `nether_bridge`、要塞 `stronghold_corridor/crossing/library`、
+  林地府邸 `woodland_mansion`、雪屋 `igloo_chest`、村庄铁匠铺 `village_blacksmith`、
+  末地城 `end_city_treasure`
+
+顺带修掉的三处既有 bug：
+- `chest_state` 用 `EnumFacing.getHorizontalIndex()` 算箱子 meta，而 1.12.2
+  `BlockChest.getMetaFromState` 是 `FACING.getIndex()`——只有 north 恰好相同，
+  south/west/east 全部错位（府邸）
+- 府邸的生产路径走 `TemplateStore` + `StoreModels`，拿不到 tile entity 的
+  data marker，导致箱子/Mage/Warrior 都不落地；改为常驻 `MansionPack`
+- 府邸与末地城的随机源只按世界种子初始化，同一世界所有结构（及其箱子种子）
+  完全相同；补上 `MapGenStructure.generate` 的逐区块重播种
+  （`gen::structure_seed(world_seed, chunk_x, chunk_z)`）
+
+**仍未实现**：`enchant_randomly` / `enchant_with_levels` / `set_nbt` 三个函数
+（已注册为 Noop，依赖缺失的附魔表与 ItemStack NBT）；
+生物掉落仍走 `mob_types.hpp` 的内建表而非 `entities/*.json`；
+矿车箱（`abandoned_mineshaft` 的 `EntityMinecartChest`）因缺矿车实体未接；
+`structure_template.hpp` 的 `resolve_state` 不解析 chest 的 `facing` 属性
+（雪屋/末地城模板箱朝向落到 meta 0）；
+刷怪笼 TileEntity、村民/女巫/潜影贝实体。
 纯代码生成的结构（地牢、沙漠水井、矿井、要塞等）不受此限制，可以继续做。

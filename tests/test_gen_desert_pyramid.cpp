@@ -132,7 +132,10 @@ CYANE_TEST(desert_pyramid_treasure_room) {
     CYANE_CHECK_EQ(at(fixture, 0, -62, 0), w::kStateSandstone);
     CYANE_CHECK_EQ(at(fixture, 0, -63, 0), w::kStateAir);
 
-    // addComponentParts 不消耗随机数
+    // addComponentParts 只在放置四个箱子时各消耗一次 nextLong（setLootTableSeed）
+    for (int i = 0; i < 4; ++i) {
+        (void)control.next_long();
+    }
     CYANE_CHECK_EQ(rand.next_int(1000), control.next_int(1000));
 }
 

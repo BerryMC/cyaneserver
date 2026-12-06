@@ -277,7 +277,8 @@ struct Fortress {
             return false;
         }
         target.set(wx, wy + y_shift, wz, kChestNorth);
-        (void)rand.next_long();
+        // generateChest：setLootTable(LootTableList.CHESTS_NETHER_BRIDGE, rand.nextLong())
+        emit_loot_chest(wx, wy + y_shift, wz, "minecraft:chests/nether_bridge", static_cast<std::int64_t>(rand.next_long()));
         return true;
     }
 

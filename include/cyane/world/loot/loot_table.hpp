@@ -277,6 +277,79 @@ inline void LootTable::generate_loot_for_pools(std::vector<item::ItemStack>& out
     }
 }
 
+// ---- 容器填充（vanilla LootTable.fillInventory / shuffleItems）----
+
+// Collections.shuffle(list, rand)：i 从 size 递减到 2，swap(i-1, nextInt(i))
+template <typename T>
+inline void shuffle_with_java_random(std::vector<T>& list, gen::JavaRandom& rand) {
+    for (auto i = static_cast<int>(list.size()); i > 1; --i) {
+        const int j = rand.next_int(i);
+        std::swap(list[static_cast<std::size_t>(i - 1)], list[static_cast<std::size_t>(j)]);
+    }
+}
+
+// LootTable.shuffleItems：把数量 > 1 的堆随机拆开，直到件数不超过可用槽位
+inline void shuffle_items(std::vector<item::ItemStack>& stacks, int slots, gen::JavaRandom& rand) {
+    std::vector<item::ItemStack> split;
+    std::erase_if(stacks, [&split](const item::ItemStack& stack) {
+        if (stack.count > 1) {
+            split.push_back(stack);
+            return true;
+        }
+        return false;
+    });
+    slots -= static_cast<int>(stacks.size());
+    while (slots > 0 && !split.empty()) {
+        const auto pick = static_cast<std::size_t>(rand.next_int(static_cast<int>(split.size())));
+        item::ItemStack& stack = split[pick];
+        // nextInt(1, count/2)：count/2 可能为 1，此时取 1
+        const int half = stack.count / 2;
+        const int take = half < 1 ? 1 : rand.next_int(half) + 1;
+        item::ItemStack half_stack = stack;
+        half_stack.count = static_cast<std::uint8_t>(take);
+        stack.count = static_cast<std::uint8_t>(stack.count - take);
+        const bool keep_rest = stack.count > 1 && rand.next_boolean();
+        if (!keep_rest) {
+            stacks.push_back(stack);
+        } else {
+            split.push_back(stack);
+        }
+        split.erase(split.begin() + static_cast<std::ptrdiff_t>(pick));
+        if (half_stack.count > 1 && rand.next_boolean()) {
+            split.push_back(half_stack);
+        } else {
+            stacks.push_back(half_stack);
+        }
+    }
+    stacks.insert(stacks.end(), split.begin(), split.end());
+    shuffle_with_java_random(stacks, rand);
+}
+
+// LootTable.fillInventory：把掉落表内容塞进容器的空槽位。
+// slots 是要填充的容器（Chest 为 27 格），会在原地写入。
+inline void fill_inventory(const LootTable& table, std::vector<item::ItemStack>& slots,
+                           gen::JavaRandom& rand, const LootContext& ctx,
+                           LootTableManager& manager) {
+    std::vector<item::ItemStack> items;
+    table.generate_loot(items, rand, ctx, manager);
+    std::vector<std::size_t> empty;
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        if (slots[i].empty()) {
+            empty.push_back(i);
+        }
+    }
+    shuffle_with_java_random(empty, rand);
+    shuffle_items(items, static_cast<int>(empty.size()), rand);
+    for (const auto& stack : items) {
+        if (empty.empty()) {
+            return;  // vanilla: "Tried to over-fill a container"
+        }
+        const auto index = empty.back();
+        empty.pop_back();
+        slots[index] = stack;
+    }
+}
+
 // ---- JSON 反序列化（对齐 vanilla Serializer.deserialize）----
 
 namespace detail {
@@ -451,8 +524,10 @@ namespace detail {
 inline bool LootTable::load(const core::JsonValue& json, const ItemResolver& resolver,
                             const LootRegistries& registries, const SmeltResolver& smelt) {
     pools.clear();
+    // vanilla 的空表就是 {"pools": []}；jar 里 entities/bat.json 等写成了 {}，
+    // GSON 反序列化时缺省为空数组，故缺 pools 键等同空表而不是解析失败
     const auto* pool_array = json.get_array("pools");
-    if (pool_array == nullptr) return false;
+    if (pool_array == nullptr) return true;
 
     for (const auto& pool_json : *pool_array) {
         LootPool pool;

@@ -131,9 +131,12 @@ public:
                                                  gen::select::is_roofed_forest)) {
                 auto chunk_world_x = x * 16;
                 auto chunk_world_z = z * 16;
-                JavaRandom mansion_rand{seed_};
-                if (gen::generate_woodland_mansion(templates_, *dungeon_target, mansion_rand,
-                                                  chunk_world_x + 8, 64, chunk_world_z + 8)) {
+                JavaRandom mansion_rand{gen::structure_seed(static_cast<std::uint64_t>(seed_), x, z)};
+                // 用 MansionPack 而不是 TemplateStore：StoreModels 拿不到 tile entity 的
+                // data marker，箱子与 Mage/Warrior 都不会落地
+                if (mansion_pack_ != nullptr &&
+                    gen::generate_woodland_mansion(*mansion_pack_, *dungeon_target, mansion_rand,
+                                                   chunk_world_x + 8, 64, chunk_world_z + 8)) {
                     ++mansion_success_;
                 }
             }
@@ -200,7 +203,10 @@ public:
     [[nodiscard]] std::uint64_t seed() const noexcept { return seed_; }
 
     // 结构模板目录（首次需要化石时才读磁盘）
-    void set_structure_dir(std::filesystem::path dir) { templates_.set_root(std::move(dir)); }
+    void set_structure_dir(std::filesystem::path dir) {
+        templates_.set_root(dir);
+        mansion_pack_ = std::make_unique<gen::MansionPack>(dir);
+    }
     [[nodiscard]] std::size_t dungeon_success() const noexcept { return dungeon_success_; }
     [[nodiscard]] std::size_t igloo_success() const noexcept { return igloo_success_; }
     [[nodiscard]] std::size_t pyramid_success() const noexcept { return pyramid_success_; }
@@ -251,6 +257,7 @@ private:
     std::vector<std::pair<std::int32_t, std::int32_t>> strongholds_;
     bool strongholds_ready_{false};
     gen::TemplateStore templates_;
+    std::unique_ptr<gen::MansionPack> mansion_pack_;
     // 结构放置用独立随机源：原版的 MapGenStructure 有自己的 rand，
     // 与 Biome.decorate 的随机源互不干扰
     gen::JavaRandom structure_rand_{seed_};

@@ -1,9 +1,13 @@
 #include "test_framework.hpp"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "cyane/world/blocks.hpp"
 #include "cyane/world/gen_village.hpp"
@@ -331,4 +335,75 @@ CYANE_TEST(village_spawn_grid) {
     }
     // 64x64 区块 = 2x2 个网格单元，每个单元恰好一个候选点
     CYANE_CHECK_EQ(hits, 4);
+}
+
+// 铁匠铺的战利品箱：generateChest 挂 minecraft:chests/village_blacksmith，
+// 种子取一次 nextLong（House2.addComponentParts 在放箱子之前不消耗随机数，
+// 所以这次 nextLong 就是本组件的第一次取数）
+CYANE_TEST(village_blacksmith_chest_loot) {
+    JavaRandom rand(kSeed);
+    const auto layout = build_layout(rand, kChunkX, kChunkZ, 0, 1);
+    const auto* house2 = find_kind(layout, Kind::house2);
+    CYANE_CHECK(house2 != nullptr);
+    if (house2 == nullptr) {
+        return;
+    }
+
+    FakeWorld world;
+    auto target = world.target();
+    Piece piece = *house2;  // 副本：单独再跑一遍 addComponentParts
+    piece.has_made_chest = false;
+    piece.average_ground_lvl = -1;
+
+    struct Chest {
+        std::int32_t x;
+        std::int32_t y;
+        std::int32_t z;
+        std::string table;
+        std::int64_t seed;
+    };
+    std::vector<Chest> chests;
+    cyane::world::gen::LootChestFn sink = [&chests](std::int32_t x, std::int32_t y,
+                                                   std::int32_t z, std::string_view table,
+                                                   std::int64_t seed) {
+        chests.push_back(Chest{x, y, z, std::string(table), seed});
+    };
+
+    JavaRandom part_rand{9876};
+    JavaRandom expected{9876};
+    {
+        cyane::world::gen::LootSinkScope scope{&sink};
+        add_house2_parts(target, piece, part_rand);
+    }
+
+    CYANE_CHECK_EQ(chests.size(), std::size_t{1});
+    if (chests.size() != 1) {
+        return;
+    }
+    const auto& chest = chests.front();
+    CYANE_CHECK_EQ(chest.table, std::string("minecraft:chests/village_blacksmith"));
+    // 种子 = rand.nextLong()，且只消耗这一次
+    CYANE_CHECK_EQ(static_cast<std::uint64_t>(chest.seed), expected.next_long());
+    CYANE_CHECK(std::bit_cast<std::uint64_t>(part_rand) ==
+                std::bit_cast<std::uint64_t>(expected));
+
+    // 箱子方块落在组件局部 (5,1,5)，登记坐标与之一致
+    const auto chest_x = world_x(piece, 5, 5);
+    const auto chest_y = world_y(piece, 1);
+    const auto chest_z = world_z(piece, 5, 5);
+    CYANE_CHECK_EQ(chest.x, chest_x);
+    CYANE_CHECK_EQ(chest.y, chest_y);
+    CYANE_CHECK_EQ(chest.z, chest_z);
+    CYANE_CHECK_EQ(block_id(world.at(chest_x, chest_y, chest_z)), kChestId);
+    CYANE_CHECK(piece.has_made_chest);
+
+    // 整座村庄只有这一口箱子
+    const auto result = place_plains_village(kSeed);
+    std::int32_t chest_blocks = 0;
+    for (const auto& [pos, state] : result.world.blocks) {
+        if (block_id(state) == kChestId) {
+            ++chest_blocks;
+        }
+    }
+    CYANE_CHECK_EQ(chest_blocks, 1);
 }

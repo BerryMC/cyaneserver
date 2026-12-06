@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string_view>
 
 #include "cyane/world/blocks.hpp"
 #include "cyane/world/gen_target.hpp"
@@ -36,6 +37,15 @@ inline void set_block(gen::BlockTarget& target, const ComponentBase& base, std::
         return;
     }
     target.set(wx, wy, wz, state);
+}
+
+// 战利品箱：放置箱子方块并登记掉落表 + 种子
+// （vanilla generateChest 里的 setBlockState(...) + setLootTable(table, rand.nextLong())）
+inline void set_loot_chest(gen::BlockTarget& target, const ComponentBase& base, std::uint16_t state,
+                           std::int32_t x, std::int32_t y, std::int32_t z,
+                           std::string_view table, std::int64_t seed) {
+    set_block(target, base, state, x, y, z);
+    gen::emit_loot_chest(base.world_x(x), base.world_y(y), base.world_z(z), table, seed);
 }
 
 // StructureComponent.fillWithBlocks：六面用 boundary、内部用 inside

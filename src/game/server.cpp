@@ -11,6 +11,7 @@
 #include "cyane/core/log.hpp"
 #include "cyane/crypto/digest.hpp"
 #include "cyane/generated/registry_meta.hpp"
+#include "cyane/item/item_names.hpp"
 #include "cyane/net/boss_bar.hpp"
 #include "cyane/world/end_spikes.hpp"
 #include "cyane/net/packet_writers.hpp"
@@ -93,7 +94,8 @@ std::span<const std::string_view> ServerConfig::known_keys() noexcept {
         "server.max_players", "server.view_distance", "server.tick_rate",
         "server.game_mode", "server.worker_threads", "server.world_dir",
         "server.autosave_interval", "server.player_data_dir", "server.op_file",
-        "server.recipe_dir", "server.structure_dir", "server.seed",
+        "server.recipe_dir", "server.structure_dir", "server.loot_table_dir",
+        "server.seed",
         "log.level", "log.file",
     };
     return keys;
@@ -196,6 +198,12 @@ Result<ServerConfig> ServerConfig::from(const Config& config) {
     }
     out.structure_dir = std::move(*structure_dir);
 
+    auto loot_table_dir = string_value(config, "server.loot_table_dir", out.loot_table_dir);
+    if (!loot_table_dir) {
+        return std::unexpected{std::move(loot_table_dir.error())};
+    }
+    out.loot_table_dir = std::move(*loot_table_dir);
+
     auto log_level = string_value(config, "log.level", out.log_level);
     if (!log_level) {
         return std::unexpected{std::move(log_level.error())};
@@ -283,7 +291,25 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     server->projectiles_ = std::make_unique<net::ProjectileManager>();
     server->item_drops_ = std::make_unique<net::ItemDropManager>();
     context.item_drops = server->item_drops_.get();
+    // 战利品表：从 assets/minecraft/loot_tables 载入全部表（vanilla LootTableManager.loadLootTables）
+    server->loot_tables_ = std::make_shared<world::loot::LootTableManager>(
+        [](std::string_view name) -> std::optional<std::int16_t> {
+            const auto id = item::item_id_by_name(name);
+            return id < 0 ? std::nullopt : std::optional<std::int16_t>(id);
+        },
+        [](std::int16_t input) -> std::optional<std::int16_t> {
+            const auto result = net::FurnaceStore::smelt_result(item::ItemStack{input, 1, 0});
+            return result ? std::optional<std::int16_t>(result->id) : std::nullopt;
+        });
+    const auto loot_loaded = server->loot_tables_->load_directory(server->config_.loot_table_dir);
+    if (loot_loaded == 0) {
+        log::warn("no loot tables loaded from {}", server->config_.loot_table_dir);
+    } else {
+        log::info("loaded {} loot tables", loot_loaded);
+    }
+
     server->containers_ = std::make_unique<net::ContainerStore>();
+    server->containers_->set_loot_manager(server->loot_tables_);
     context.containers = server->containers_.get();
     server->furnaces_ = std::make_unique<net::FurnaceStore>();
     context.furnaces = server->furnaces_.get();
@@ -308,6 +334,12 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     server->block_ticks_ = std::make_unique<net::BlockTicks>();
     context.block_ticks = server->block_ticks_.get();
     server->world_ = std::make_unique<world::World>();
+    // 结构生成时登记的箱子 → 容器库的掉落表标记（TileEntityChest.setLootTable）
+    server->world_->set_loot_chest_callback(
+        [containers = server->containers_.get()](std::int32_t x, std::int32_t y, std::int32_t z,
+                                                 std::string_view table, std::int64_t seed) {
+            containers->mark_loot(net::block_key(x, y, z), std::string{table}, seed);
+        });
     context.world = server->world_.get();
     // 三维度的 World 与 store 表：切维度时按索引整体替换 context_ 的当前指针
     context.dimensions[0] = {context.world, context.containers, context.furnaces,
@@ -322,14 +354,26 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     context.end_mobs = server->end_mobs_.get();
     // 下界与末地：各自独立的 World + store（同坐标跨维度互不影响）
     server->nether_world_ = std::make_unique<world::World>();
+    server->nether_world_->set_loot_chest_callback(
+        [containers = server->nether_containers_.get()](std::int32_t x, std::int32_t y, std::int32_t z,
+                                         std::string_view table, std::int64_t seed) {
+            containers->mark_loot(net::block_key(x, y, z), std::string{table}, seed);
+        });
     server->nether_containers_ = std::make_unique<net::ContainerStore>();
+    server->nether_containers_->set_loot_manager(server->loot_tables_);
     server->nether_furnaces_ = std::make_unique<net::FurnaceStore>();
     server->nether_item_drops_ = std::make_unique<net::ItemDropManager>();
     server->nether_mobs_ = std::make_unique<net::MobManager>();
     server->nether_crafting_tables_ = std::make_unique<world::CraftingTableStore>();
 
     server->end_world_ = std::make_unique<world::World>();
+    server->end_world_->set_loot_chest_callback(
+        [containers = server->end_containers_.get()](std::int32_t x, std::int32_t y, std::int32_t z,
+                                         std::string_view table, std::int64_t seed) {
+            containers->mark_loot(net::block_key(x, y, z), std::string{table}, seed);
+        });
     server->end_containers_ = std::make_unique<net::ContainerStore>();
+    server->end_containers_->set_loot_manager(server->loot_tables_);
     server->end_furnaces_ = std::make_unique<net::FurnaceStore>();
     server->end_item_drops_ = std::make_unique<net::ItemDropManager>();
     server->end_mobs_ = std::make_unique<net::MobManager>();

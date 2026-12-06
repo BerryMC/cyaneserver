@@ -38,8 +38,9 @@
 //   3. spawnVillagers 只维护 villagersSpawned 计数，不生成实体：原版村民专业选择用的是
 //      worldIn.rand（与结构 rand 不同的随机流），不消耗结构随机数。
 //
-// 未实现：实体（村民 / 僵尸村民）、箱子战利品表内容（只写方块与 nextLong 种子消耗）、
-// 村庄的 NBT 持久化（writeToNBT / readFromNBT）。
+// 未实现：实体（村民 / 僵尸村民）、村庄的 NBT 持久化（writeToNBT / readFromNBT）。
+// 箱子：只在 House2 铁匠铺生成（原版村庄唯一的箱子），掉落表
+// minecraft:chests/village_blacksmith，种子取一次 nextLong（见 generate_chest）。
 
 namespace cyane::world::gen {
 namespace village {
@@ -543,9 +544,14 @@ inline void create_village_door(BlockTarget& target, const Piece& piece, std::in
     }
 }
 
-// StructureComponent.generateChest：盒内且当前不是箱子才放，放完消耗 nextLong 作战利品种子
+// LootTableList.CHESTS_VILLAGE_BLACKSMITH（村庄唯一的箱子：House2 铁匠铺）
+inline constexpr std::string_view kTableBlacksmith = "minecraft:chests/village_blacksmith";
+
+// StructureComponent.generateChest：盒内且当前不是箱子才放，
+// 放完 TileEntityChest.setLootTable(loot, rand.nextLong())（种子只在真的放箱子时才消耗）
 inline bool generate_chest(BlockTarget& target, const Piece& piece, JavaRandom& rand,
-                           std::int32_t x, std::int32_t y, std::int32_t z) {
+                           std::int32_t x, std::int32_t y, std::int32_t z,
+                           std::string_view table) {
     const auto wx = world_x(piece, x, z);
     const auto wy = world_y(piece, y);
     const auto wz = world_z(piece, x, z);
@@ -553,7 +559,8 @@ inline bool generate_chest(BlockTarget& target, const Piece& piece, JavaRandom& 
         return false;
     }
     target.set(wx, wy, wz, correct_chest_facing(target, wx, wy, wz));
-    (void)rand.next_long();
+    const auto seed = static_cast<std::int64_t>(rand.next_long());
+    emit_loot_chest(wx, wy, wz, table, seed);
     return true;
 }
 
@@ -944,9 +951,10 @@ inline void add_house2_parts(BlockTarget& t, Piece& p, JavaRandom& rand) {
     set_block(t, p, s3, 1, 1, 5);
     set_block(t, p, s1, 2, 1, 5);
     set_block(t, p, s2, 1, 1, 4);
+    // House2（铁匠铺）的藏宝：generateChest(..., 5, 1, 5, LootTableList.CHESTS_VILLAGE_BLACKSMITH)
     if (!p.has_made_chest && inside_box(p, 5, 1, 5)) {
         p.has_made_chest = true;
-        generate_chest(t, p, rand, 5, 1, 5);
+        generate_chest(t, p, rand, 5, 1, 5, kTableBlacksmith);
     }
     for (std::int32_t i = 6; i <= 8; ++i) {
         if (is_air_at(t, p, i, 0, -1) && !is_air_at(t, p, i, -1, -1)) {

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "cyane/game/world_persistence.hpp"
 #include "cyane/net/block_ticks.hpp"
@@ -1334,7 +1335,9 @@ CYANE_TEST(loot_chest_fills_once_with_marked_table) {
         CYANE_CHECK(slot.count >= 1 && slot.count <= 3);
         ingots += slot.count;
     }
-    CYANE_CHECK_EQ(filled, 2);
+    // LootTable.fillInventory 会按 shuffleItems 拆堆填满空槽位（原版行为），
+    // 所以件数可能多于 roll 数；关键是总数量与 roll 总和一致
+    CYANE_CHECK(filled >= 2);
 
     // 第二次打开内容稳定（不会再生成一遍）
     const auto second = store.snapshot(key);
@@ -2770,6 +2773,61 @@ CYANE_TEST(igloo_generates_from_templates) {
         }
     }
     CYANE_CHECK(has_snow);
+}
+
+// 雪屋地下室战利品箱：原版 ComponentScatteredFeaturePieces.Igloo 给底室箱子挂
+// minecraft:chests/igloo_chest。igloo_bottom 模板里箱子在 (1,1,6)，其上方 (1,2,6) 是
+// metadata == "chest" 的 structure_block 数据标记；原版为每口箱子消耗一次 nextLong。
+CYANE_TEST(igloo_basement_chest_has_loot_table) {
+    using cyane::world::gen::BlockTarget;
+    cyane::world::gen::TemplateStore store;
+    store.set_root("assets/minecraft/structures");
+
+    std::map<std::array<int, 3>, std::uint16_t> blocks;
+    BlockTarget target{
+        .get = [&blocks](int x, int y, int z) -> std::uint16_t {
+            const auto it = blocks.find({x, y, z});
+            return it == blocks.end() ? cyane::world::kStateAir : it->second;
+        },
+        .set = [&blocks](int x, int y, int z, std::uint16_t s) { blocks[{x, y, z}] = s; }};
+
+    struct Emitted {
+        std::array<int, 3> pos;
+        std::string table;
+    };
+    std::vector<Emitted> emitted;
+    cyane::world::gen::LootChestFn sink =
+        [&emitted](std::int32_t x, std::int32_t y, std::int32_t z, std::string_view table,
+                   std::int64_t) {
+            emitted.push_back(Emitted{{x, y, z}, std::string{table}});
+        };
+
+    cyane::world::gen::JavaRandom rand{1};
+    {
+        cyane::world::gen::LootSinkScope scope{&sink};
+        CYANE_CHECK(cyane::world::gen::generate_igloo(store, target, rand, 0, 64, 0));
+    }
+
+    CYANE_CHECK_EQ(emitted.size(), std::size_t{1});
+    if (emitted.empty()) {
+        return;
+    }
+    const auto& chest = emitted.front();
+    CYANE_CHECK(chest.table == "minecraft:chests/igloo_chest");
+    // 种子 1：结构 rotation = clockwise_180、地下层数 depth = 7 → 箱子落在 (-1,38,-4)
+    CYANE_CHECK_EQ(chest.pos[0], -1);
+    CYANE_CHECK_EQ(chest.pos[1], 38);
+    CYANE_CHECK_EQ(chest.pos[2], -4);
+    const auto it = blocks.find(chest.pos);
+    CYANE_CHECK(it != blocks.end() && (it->second >> 4) == 54);  // 该格正是模板放的箱子
+
+    // nextLong 真的被消耗：随机序列 = nextInt(4) / nextDouble() / nextInt(8) / nextLong()
+    cyane::world::gen::JavaRandom probe{1};
+    (void)probe.next_int(4);
+    (void)probe.next_double();
+    (void)probe.next_int(8);
+    (void)probe.next_long();
+    CYANE_CHECK_EQ(probe.next_int(1 << 20), rand.next_int(1 << 20));
 }
 
 // 雪屋接入世界生成：寒冷群系的散落结构起始点应产生雪屋。

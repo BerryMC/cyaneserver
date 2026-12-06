@@ -32,8 +32,24 @@ inline constexpr std::int32_t kScatteredSalt = 14357617;
     return {ax - bx, ay - by, az - bz};
 }
 
+// Template.transformedBlockPos(settings, pos).add(templatePos)：模板内坐标 → 世界坐标
+[[nodiscard]] inline std::array<std::int32_t, 3> transformed_pos(
+    std::array<std::int32_t, 3> local, const tpl::PlacementSettings& settings,
+    const std::array<std::int32_t, 3>& template_pos) noexcept {
+    tpl::transform_pos(local[0], local[1], local[2], settings.mirror, settings.rotation);
+    return {template_pos[0] + local[0], template_pos[1] + local[1], template_pos[2] + local[2]};
+}
+
 // ComponentScatteredFeaturePieces.Igloo.addComponentParts
 // origin 为包围盒最小角（原版 blockpos = (minX, minY, minZ)）。
+//
+// 地下室箱子：原版 template2.getDataBlocks 返回的数据标记里 metadata == "chest" 的项，
+// igloo_bottom.nbt 中箱子在模板内 (1,1,6)（palette: chest{facing=east}），其正上方 (1,2,6)
+// 是同模板的 structure_block（mode=DATA, metadata="chest"）。原版把标记格置为空气，再给
+// 标记正下方的 TileEntityChest 挂 LootTableList.CHESTS_IGLOO_CHEST，种子取一次 nextLong。
+inline constexpr std::array<std::int32_t, 3> kIglooBottomChest{1, 1, 6};
+inline constexpr std::array<std::int32_t, 3> kIglooBottomChestMarker{1, 2, 6};
+
 inline bool generate_igloo(TemplateStore& store, BlockTarget& target, JavaRandom& rand,
                            std::int32_t origin_x, std::int32_t origin_y,
                            std::int32_t origin_z) {
@@ -64,9 +80,19 @@ inline bool generate_igloo(TemplateStore& store, BlockTarget& target, JavaRandom
         }
         const auto bottom_offset =
             connected_pos(settings, {3, -1 - depth * 3, 5}, settings, {3, 5, 7});
-        (void)tpl::place(*bottom, target, origin_x + bottom_offset[0],
-                         origin_y + bottom_offset[1], origin_z + bottom_offset[2], settings,
+        const std::array<std::int32_t, 3> bottom_pos{origin_x + bottom_offset[0],
+                                                     origin_y + bottom_offset[1],
+                                                     origin_z + bottom_offset[2]};
+        (void)tpl::place(*bottom, target, bottom_pos[0], bottom_pos[1], bottom_pos[2], settings,
                          &rand);
+
+        // worldIn.setBlockState(pos, Blocks.AIR.getDefaultState(), 3)
+        const auto marker = transformed_pos(kIglooBottomChestMarker, settings, bottom_pos);
+        target.set(marker[0], marker[1], marker[2], kStateAir);
+        // TileEntityChest.setLootTable(LootTableList.CHESTS_IGLOO_CHEST, randomIn.nextLong())
+        const auto chest = transformed_pos(kIglooBottomChest, settings, bottom_pos);
+        emit_loot_chest(chest[0], chest[1], chest[2], "minecraft:chests/igloo_chest",
+                        static_cast<std::int64_t>(rand.next_long()));
     }
     return true;
 }

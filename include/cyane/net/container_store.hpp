@@ -17,6 +17,14 @@ namespace cyane::net {
 
 // 世界中所有箱子容器的共享存储，按方块位置索引。多个 reactor 线程共享：
 // 放置箱子时 ensure，打开/点击时读写同一份内容，故加锁。
+// 方块位置 -> 容器键（与 connection_detail::block_key 同一编码）
+[[nodiscard]] inline std::int64_t block_key(std::int32_t x, std::int32_t y,
+                                            std::int32_t z) noexcept {
+    return (static_cast<std::int64_t>(x & 0x3FFFFFF) << 38) |
+           (static_cast<std::int64_t>(y & 0xFFF) << 26) |
+           static_cast<std::int64_t>(z & 0x3FFFFFF);
+}
+
 class ContainerStore {
 public:
     static constexpr std::size_t kChestSlots = 27;
@@ -116,7 +124,8 @@ public:
         return loot_marks_.contains(pos_key);
     }
 
-    // vanilla TileEntityChest.fillWithLoot：按掉落表生成后随机塞入空槽位，随后可重复读写
+    // vanilla TileEntityChest.fillWithLoot：按掉落表填充（LootTable.fillInventory），
+    // 随后清除标记，容器内容可以正常读写
     void fill_loot_locked(std::int64_t pos_key) const {
         auto& marks = const_cast<std::unordered_map<std::int64_t, LootMark>&>(loot_marks_);
         const auto mark_it = marks.find(pos_key);
@@ -124,20 +133,14 @@ public:
         const auto mark = mark_it->second;
         marks.erase(mark_it);
 
+        const auto* table = loot_manager_->find(mark.table);
+        if (table == nullptr) return;
         world::gen::JavaRandom rand{static_cast<std::uint64_t>(mark.seed)};
-        auto stacks = loot_manager_->generate(mark.table, rand, world::loot::LootContext{});
         auto& chests = const_cast<std::unordered_map<std::int64_t, Chest>&>(chests_);
         auto& chest = chests[pos_key];
-        for (const auto& stack : stacks) {
-            // vanilla：随机挑槽位，连续 3 次撞到非空即丢弃该件
-            for (int attempt = 0; attempt < 3; ++attempt) {
-                const auto index = static_cast<std::size_t>(rand.next_int(static_cast<int>(kChestSlots)));
-                if (chest[index].empty()) {
-                    chest[index] = stack;
-                    break;
-                }
-            }
-        }
+        std::vector<item::ItemStack> slots{chest.begin(), chest.end()};
+        world::loot::fill_inventory(*table, slots, rand, world::loot::LootContext{}, *loot_manager_);
+        std::copy(slots.begin(), slots.end(), chest.begin());
     }
 
     // 拷贝出某箱子的全部内容（打开窗口时下发）

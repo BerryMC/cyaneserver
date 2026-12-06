@@ -719,7 +719,7 @@ inline void randomly_place_block(BlockTarget& target, const Piece& piece, JavaRa
 // 因此箱子的朝向不做 withMirror/withRotation；只有放成功才消耗一次 nextLong。
 [[nodiscard]] inline bool generate_chest(BlockTarget& target, Piece& piece, JavaRandom& rand,
                                          const Box& area, std::int32_t x, std::int32_t y,
-                                         std::int32_t z) {
+                                         std::int32_t z, std::string_view table) {
     const auto wx = world_x(piece, x, z);
     const auto wy = world_y(piece, y);
     const auto wz = world_z(piece, x, z);
@@ -731,7 +731,8 @@ inline void randomly_place_block(BlockTarget& target, const Piece& piece, JavaRa
     target.set(wx, wy, wz,
                static_cast<std::uint16_t>((54 << 4) |
                                           static_cast<std::uint16_t>(facing_index(facing))));
-    (void)rand.next_long();
+    // generateChest：setLootTable(table, rand.nextLong())
+    emit_loot_chest(wx, wy, wz, table, static_cast<std::int64_t>(rand.next_long()));
     return true;
 }
 
@@ -1464,7 +1465,8 @@ inline bool chest_corridor_parts(BlockTarget& target, Piece& piece, JavaRandom& 
     if (!piece.has_made_chest &&
         area.contains(world_x(piece, 3, 3), world_y(piece, 2), world_z(piece, 3, 3))) {
         piece.has_made_chest = true;
-        (void)generate_chest(target, piece, rand, area, 3, 2, 3);
+        (void)generate_chest(target, piece, rand, area, 3, 2, 3,
+                             "minecraft:chests/stronghold_library");
     }
     return true;
 }
@@ -1544,7 +1546,8 @@ inline bool room_crossing_parts(BlockTarget& target, Piece& piece, JavaRandom& r
             set_block(target, piece, ladder_state(Facing::west), 9, 1, 3);
             set_block(target, piece, ladder_state(Facing::west), 9, 2, 3);
             set_block(target, piece, ladder_state(Facing::west), 9, 3, 3);
-            (void)generate_chest(target, piece, rand, area, 3, 4, 8);
+            (void)generate_chest(target, piece, rand, area, 3, 4, 8,
+                                 "minecraft:chests/stronghold_crossing");
             break;
         default:
             break;
@@ -1666,10 +1669,12 @@ inline bool library_parts(BlockTarget& target, Piece& piece, JavaRandom& rand, c
         set_block(target, piece, torch_up, 7, 8, 6);
         set_block(target, piece, torch_up, 7, 8, 8);
     }
-    (void)generate_chest(target, piece, rand, area, 3, 3, 5);
+    (void)generate_chest(target, piece, rand, area, 3, 3, 5,
+                         "minecraft:chests/stronghold_corridor");
     if (piece.tall) {
         set_block(target, piece, kStateAir, 12, 9, 1);
-        (void)generate_chest(target, piece, rand, area, 12, 8, 1);
+        (void)generate_chest(target, piece, rand, area, 12, 8, 1,
+                             "minecraft:chests/stronghold_corridor");
     }
     return true;
 }

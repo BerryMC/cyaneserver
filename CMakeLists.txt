@@ -210,6 +210,7 @@ if(CYANE_BUILD_TESTS)
     tests/test_gen_jungle_temple.cpp
     tests/test_world.cpp
     tests/test_dragon.cpp
+    tests/test_loot.cpp
     tests/test_mobs.cpp
   )
   target_include_directories(cyane_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")

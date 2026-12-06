@@ -99,7 +99,12 @@ def main() -> int:
     header += [
         "}};",
         "",
+        "// 接受裸名与 \"minecraft:xxx\" 两种写法（loot_tables 等资产用带前缀的形式）",
         "[[nodiscard]] constexpr std::int16_t item_id_by_name(std::string_view name) noexcept {",
+        "    constexpr std::string_view kPrefix = \"minecraft:\";",
+        "    if (name.starts_with(kPrefix)) {",
+        "        name.remove_prefix(kPrefix.size());",
+        "    }",
         "    for (const auto& entry : kItemNames) {",
         "        if (entry.name == name) {",
         "            return entry.id;",

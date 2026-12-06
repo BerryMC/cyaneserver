@@ -7,8 +7,10 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "cyane/world/blocks.hpp"
+#include "cyane/world/gen_target.hpp"
 #include "cyane/world/gen_woodland_mansion.hpp"
 #include "cyane/world/noise.hpp"
 #include "cyane/world/structure_template.hpp"
@@ -31,7 +33,8 @@ constexpr std::uint16_t kCobblestone = static_cast<std::uint16_t>(4 << 4);
 constexpr std::uint16_t kCarpetRed = static_cast<std::uint16_t>((171 << 4) | 14);
 constexpr std::uint16_t kDarkOakLogZ = static_cast<std::uint16_t>((162 << 4) | 9);
 constexpr std::uint16_t kCobblestoneWall = static_cast<std::uint16_t>(139 << 4);
-constexpr std::uint16_t kChestEast = static_cast<std::uint16_t>((54 << 4) | 3);
+// BlockChest.getMetaFromState = FACING.getIndex()：NORTH=2 SOUTH=3 WEST=4 EAST=5
+constexpr std::uint16_t kChestEast = static_cast<std::uint16_t>((54 << 4) | 5);
 
 constexpr std::string_view kStructures = "assets/minecraft/structures";
 
@@ -128,10 +131,11 @@ CYANE_TEST(mansion_facing_and_rotation) {
     CYANE_CHECK_EQ(turned.y, 5);
     CYANE_CHECK_EQ(turned.z, -3);
 
-    // BlockChest.getMetaFromState = facing.getHorizontalIndex()
-    CYANE_CHECK_EQ(wm::chest_state(wm::Facing::south), std::uint16_t{54 << 4});
+    // BlockChest.getMetaFromState = FACING.getIndex()（EnumFacing 序数）
     CYANE_CHECK_EQ(wm::chest_state(wm::Facing::north), std::uint16_t{(54 << 4) | 2});
-    CYANE_CHECK_EQ(wm::chest_state(wm::Facing::east), std::uint16_t{(54 << 4) | 3});
+    CYANE_CHECK_EQ(wm::chest_state(wm::Facing::south), std::uint16_t{(54 << 4) | 3});
+    CYANE_CHECK_EQ(wm::chest_state(wm::Facing::west), std::uint16_t{(54 << 4) | 4});
+    CYANE_CHECK_EQ(wm::chest_state(wm::Facing::east), std::uint16_t{(54 << 4) | 5});
 }
 
 CYANE_TEST(mansion_simple_grid) {
@@ -331,6 +335,53 @@ CYANE_TEST(mansion_generate_full) {
     // structure_block 永不落地（ignoreStructureBlock = true）
     CYANE_CHECK_EQ(world.count_id(255), std::size_t{0});
     CYANE_CHECK_EQ(world.count_id(217), std::size_t{0});
+}
+
+// 数据标记 Chest* → StructureComponent.generateChest：写箱子方块 + 登记
+// minecraft:chests/woodland_mansion + 消耗一次 nextLong（不额外消耗随机数）
+CYANE_TEST(mansion_loot_chests) {
+    wm::MansionPack pack{kStructures};
+    FakeWorld world;
+    auto target = world.target();
+
+    struct Marker {
+        std::array<std::int32_t, 3> pos;
+        std::string table;
+        std::int64_t seed;
+    };
+    std::vector<Marker> markers;
+    cyane::world::gen::LootChestFn sink =
+        [&markers](std::int32_t x, std::int32_t y, std::int32_t z, std::string_view table,
+                   std::int64_t seed) {
+            markers.push_back(Marker{{x, y, z}, std::string{table}, seed});
+        };
+
+    JavaRandom rand{1};
+    {
+        cyane::world::gen::LootSinkScope scope{&sink};
+        CYANE_CHECK(
+            wm::generate_woodland_mansion(pack, target, rand, 8, 64, 8, wm::kRotationValues[0]));
+    }
+
+    // 种子 1 / Rotation.NONE 下共 6 个 Chest 数据标记（模板里另有 27 口带物品的箱子方块）
+    CYANE_CHECK_EQ(markers.size(), std::size_t{6});
+    CYANE_CHECK_EQ(markers.front().pos[0], std::int32_t{-56});
+    CYANE_CHECK_EQ(markers.front().pos[1], std::int32_t{65});
+    CYANE_CHECK_EQ(markers.front().pos[2], std::int32_t{-5});
+    for (const auto& marker : markers) {
+        CYANE_CHECK(marker.table == "minecraft:chests/woodland_mansion");
+        CYANE_CHECK_EQ(block_id(world.at(marker.pos[0], marker.pos[1], marker.pos[2])),
+                       std::uint16_t{54});
+    }
+
+    // 登记战利品不碰随机数：同一轮不装 sink 时方块与随机状态一致
+    FakeWorld plain;
+    auto plain_target = plain.target();
+    JavaRandom plain_rand{1};
+    CYANE_CHECK(wm::generate_woodland_mansion(pack, plain_target, plain_rand, 8, 64, 8,
+                                              wm::kRotationValues[0]));
+    CYANE_CHECK(plain.blocks == world.blocks);
+    CYANE_CHECK_EQ(plain_rand.next_int(1 << 20), rand.next_int(1 << 20));
 }
 
 CYANE_TEST(mansion_deterministic) {

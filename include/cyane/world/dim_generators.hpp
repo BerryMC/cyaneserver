@@ -158,7 +158,8 @@ public:
             .set = [&chunk](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
                 chunk.set_block_state(wx, wy, wz, state);
             }};
-        JavaRandom rand{static_cast<std::uint64_t>(seed_)};
+        // MapGenStructure.generate：按区块坐标与世界种子重播种（否则所有末地城完全相同）
+        JavaRandom rand{gen::structure_seed(static_cast<std::uint64_t>(seed_), chunk_x, chunk_z)};
         (void)generate_end_city(templates_, target, rand, chunk_x * 16, *y, chunk_z * 16);
     }
 
