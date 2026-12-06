@@ -82,6 +82,21 @@ public:
     }
 };
 
+// ItemStack.addEnchantment：同 id 覆盖等级，否则追加。放在共享载荷里，写时复制。
+inline void append_enchantment(item::ItemStack& stack, std::int8_t id, std::int8_t level) {
+    auto payload = stack.extra != nullptr ? std::make_shared<item::ItemExtra>(*stack.extra)
+                                          : std::make_shared<item::ItemExtra>();
+    for (auto& entry : payload->enchants) {
+        if (entry.id == id) {
+            entry.level = level;
+            stack.extra = std::move(payload);
+            return;
+        }
+    }
+    payload->enchants.push_back(item::EnchantedEntry{id, level});
+    stack.extra = std::move(payload);
+}
+
 // 1.12.2 原版掉落函数（LootFunction 的已实现子类）
 class LootFunction {
 public:
@@ -91,13 +106,16 @@ public:
         SetDamage,      // set_damage：按比例产生磨损（floor((1-x) * maxDamage)）
         LootingEnchant, // looting_enchant
         Smelt,          // furnace_smelt：掉落物替换为熔炼产物
-        Noop,           // 已识别但依赖未实现的子系统（附魔/NBT/属性）
+        EnchantRandomly,    // enchant_randomly
+        EnchantWithLevels,  // enchant_with_levels
+        Noop,           // 已识别但依赖未实现的子系统（NBT/属性）
     };
 
     Kind kind{Kind::SetCount};
     RandomValueRange count{1.0f};
     int limit{0};
     std::int16_t smelt_result{-1};  // Smelt 用：加载期由熔炉配方解析出的产物 id
+    std::vector<std::int8_t> enchantments;  // EnchantRandomly 的白名单（空 = 任意）
     std::vector<LootCondition> conditions;
 
     // apply：对齐 vanilla 各 LootFunction.apply
@@ -118,6 +136,49 @@ public:
                 if (max <= 0) break;  // 不可损坏物品原样返回
                 const float f = 1.0f - count.generate_float(rand);
                 stack.damage = static_cast<std::int16_t>(std::floor(f * static_cast<float>(max)));
+                break;
+            }
+            case Kind::EnchantRandomly: {
+                // EnchantRandomly.apply：空书也吃任意附魔；选中后等级在
+                // [minLevel, maxLevel] 里随机，书本转成附魔书(403)
+                std::int32_t chosen = -1;
+                if (!enchantments.empty()) {
+                    chosen = enchantments[static_cast<std::size_t>(
+                        rand.next_int(static_cast<int>(enchantments.size())))];
+                } else {
+                    std::vector<std::int8_t> candidates;
+                    candidates.reserve(item::enchant::kEnchantments.size());
+                    const bool book = item::enchant::is_book(stack.id);
+                    for (const auto& def : item::enchant::kEnchantments) {
+                        if (book || item::enchant::can_apply_at_table(def.id, stack.id)) {
+                            candidates.push_back(def.id);
+                        }
+                    }
+                    if (candidates.empty()) {
+                        break;
+                    }
+                    chosen = candidates[static_cast<std::size_t>(
+                        rand.next_int(static_cast<int>(candidates.size())))];
+                }
+                const auto* def = item::enchant::find_def(static_cast<std::int8_t>(chosen));
+                if (def == nullptr) {
+                    break;
+                }
+                const auto level = rand.next_int(def->max_level) + 1;
+                if (item::enchant::is_book(stack.id)) {
+                    stack.id = item::kEnchantedBookItem;
+                }
+                append_enchantment(stack, static_cast<std::int8_t>(chosen),
+                                   static_cast<std::int8_t>(level));
+                break;
+            }
+            case Kind::EnchantWithLevels: {
+                // EnchantmentHelper.addRandomEnchantment(rand, stack, randomLevel.generateInt(rand), isTreasure)
+                const auto list =
+                    item::enchant::build_enchantment_list(rand, stack.id, count.generate_int(rand), limit != 0);
+                for (const auto& data : list) {
+                    append_enchantment(stack, data.id, data.level);
+                }
                 break;
             }
             case Kind::Noop:

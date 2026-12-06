@@ -210,6 +210,7 @@ if(CYANE_BUILD_TESTS)
     tests/test_gen_jungle_temple.cpp
     tests/test_world.cpp
     tests/test_dragon.cpp
+    tests/test_enchant.cpp
     tests/test_loot.cpp
     tests/test_mobs.cpp
   )

@@ -181,7 +181,7 @@ bool read_item_entity(const Value& entry, StoredEntity& out) {
             const auto damage_value =
                 damage ? static_cast<std::int16_t>(*damage) : std::int16_t{0};
             out.stack = item::ItemStack{static_cast<std::int16_t>(*item_id),
-                                        static_cast<std::uint8_t>(*count), damage_value};
+                                        static_cast<std::uint8_t>(*count), damage_value, nullptr};
         }
     }
     return true;

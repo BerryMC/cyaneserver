@@ -14,6 +14,7 @@
 #include <vector>
 #include "cyane/core/json_parse.hpp"
 #include "cyane/core/log.hpp"
+#include "cyane/item/enchant_random.hpp"
 #include "cyane/item/item_stack.hpp"
 #include "cyane/world/loot/loot_types.hpp"
 #include "cyane/world/noise.hpp"
@@ -492,10 +493,33 @@ namespace detail {
         return function;
     });
 
-    // 依赖未实现子系统（附魔表 / ItemStack NBT / 属性修饰符）：
+    registries.add_function("enchant_randomly", [](const core::JsonValue& json) -> std::optional<LootFunction> {
+        LootFunction function;
+        function.kind = LootFunction::Kind::EnchantRandomly;
+        if (const auto* list = json.get_array("enchantments"); list != nullptr) {
+            for (const auto& entry : *list) {
+                const auto name = entry.as_string();
+                if (const auto id = item::enchant::enchantment_id_by_name(name); id >= 0) {
+                    function.enchantments.push_back(static_cast<std::int8_t>(id));
+                }
+            }
+        }
+        return function;
+    });
+
+    registries.add_function("enchant_with_levels", [](const core::JsonValue& json) -> std::optional<LootFunction> {
+        const auto* levels = json.find("levels");
+        if (levels == nullptr) return std::nullopt;
+        LootFunction function;
+        function.kind = LootFunction::Kind::EnchantWithLevels;
+        function.count = read_range(*levels);
+        function.limit = json.get_bool("treasure", false) ? 1 : 0;
+        return function;
+    });
+
+    // 依赖未实现子系统（ItemStack NBT / 属性修饰符）：
     // 注册为 Noop 以免被当成"未知函数"丢弃，同时在加载期告警。
-    for (const auto* tag : {"enchant_randomly", "enchant_with_levels", "set_nbt",
-                            "set_attributes"}) {
+    for (const auto* tag : {"set_nbt", "set_attributes"}) {
         registries.add_function(tag, [tag](const core::JsonValue&) -> std::optional<LootFunction> {
             static std::once_flag warned;
             std::call_once(warned, [tag] {

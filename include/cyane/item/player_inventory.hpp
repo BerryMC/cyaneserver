@@ -44,7 +44,7 @@ public:
 
 private:
     std::array<ItemStack, kSlotCount> slots_{};
-    static constexpr ItemStack empty_{};
+    inline static const ItemStack empty_{};
 };
 
 }

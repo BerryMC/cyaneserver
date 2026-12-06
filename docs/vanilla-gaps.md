@@ -58,7 +58,7 @@
 
 | ID | 区域 | 位置 | 原版参照 | 问题 | 状态 |
 |---|---|---|---|---|---|
-| LOOT-03 | 战利品 | `loot_table.hpp` 注册表 | `EnchantRandomly/EnchantWithLevels/SetNBT` | 3 个函数注册为 Noop + 加载告警；真正生效依赖缺失的附魔表 / ItemStack NBT。82 张表全部可加载，13 个箱子表已接到结构生成 | 部分（阻塞） |
+| LOOT-03 | 战利品 | `loot_table.hpp` 注册表 | `SetNBT` | `enchant_randomly` / `enchant_with_levels` 已生效（附魔表 + ItemStack 附魔载荷已补齐）；`set_nbt` 仍为 Noop（缺完整 ItemStack NBT） | 基本完成 |
 | COMBAT-03 | 战斗 | `combat_rules.hpp` | `EntityPlayer.java:1396-1500` | 爆击/疾跑击退/横扫全部实现（含音效），fallDistance 与逐 tick 位移由移动包维护 | 已修 `977c48c` |
 | AI-11 | 经验球 | `src/net/xp_orb.cpp` | `EntityXPOrb.java:239`、`EntityPlayer.java` | 拾取冷却 xpCooldown 已实现（拾取置 2、每 tick 递减，同周期每人只吃一个）；新增 xp_orbs_respect_pickup_cooldown | 已修 |
 | SYS-03e | 规则 | `server.cpp` | `GameRules.java` | doTileDrops / doMobLoot / mobGriefing 已接线；其余 13 条对应的功能尚未实现 | 部分 `c055ece` |
@@ -384,8 +384,23 @@ WorldPersistence，`set_end_generator` 用末地地形 + 末地城；
   完全相同；补上 `MapGenStructure.generate` 的逐区块重播种
   （`gen::structure_seed(world_seed, chunk_x, chunk_z)`）
 
-**仍未实现**：`enchant_randomly` / `enchant_with_levels` / `set_nbt` 三个函数
-（已注册为 Noop，依赖缺失的附魔表与 ItemStack NBT）；
+**附魔系统已实现**（`item/enchantment.hpp` + `item/enchant_random.hpp`）：
+- `Enchantment.REGISTRY` 全 30 项（id 0..10 / 16..22 / 32..35 / 48..51 / 61..62 / 70..71），
+  含 weight/rarity、maxLevel、`min = base + per*(l-1)`、`max = min + span`、宝藏标记
+- `EnumEnchantmentType.canEnchantItem` 全 11 类 + 子类 canApply 覆盖
+  （斧吃伤害类、剪刀吃效率、荆棘任意盔甲、耐久任意可损坏物品）
+- `isCompatibleWith`：伤害类互斥、同类保护互斥（摔落保护例外）、
+  精准采集↔时运、无限↔经验修补、冰霜行者↔深海探索者
+- `buildEnchantmentList`（addRandomEnchantment）逐行转写：
+  附魔能力修正 → 浮动 → `getEnchantmentDatas` → 加权挑选 → `nextInt(50) <= level` 迭代叠加
+- `calcItemStackEnchantability`（附魔台三档等级）
+- `ItemStack` 新增共享载荷 `ItemExtra`（shared_ptr，拷贝只加引用计数），
+  网络 slot 的 `ench` NBT 双向读写；附魔物品不再堆叠
+- 战利品表 `enchant_randomly` / `enchant_with_levels` 已从 Noop 转为真正生效
+  （书会转成附魔书 403）
+
+**仍未实现**：附魔的**效果**（锋利加伤、保护减伤、抢夺加成、耐久节省、附魔台方块的
+三选一界面与书架加成、铁砧）；`set_nbt`（ItemStack 完整 NBT）；
 生物掉落仍走 `mob_types.hpp` 的内建表而非 `entities/*.json`；
 矿车箱（`abandoned_mineshaft` 的 `EntityMinecartChest`）因缺矿车实体未接；
 `structure_template.hpp` 的 `resolve_state` 不解析 chest 的 `facing` 属性
