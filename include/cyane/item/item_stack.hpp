@@ -110,6 +110,21 @@ inline void write_spawn_egg_nbt(ByteWriter& out, std::int16_t damage) {
 }
 
 // 附魔 NBT：TAG_Compound("") { ench: List<TAG_Compound>[ { id: Short, lvl: Short } ] }
+// ItemStack.addEnchantment：同 id 覆盖等级，否则追加。放在共享载荷里，写时复制。
+inline void append_enchantment(ItemStack& stack, std::int8_t id, std::int8_t level) {
+    auto payload = stack.extra != nullptr ? std::make_shared<ItemExtra>(*stack.extra)
+                                          : std::make_shared<ItemExtra>();
+    for (auto& entry : payload->enchants) {
+        if (entry.id == id) {
+            entry.level = level;
+            stack.extra = std::move(payload);
+            return;
+        }
+    }
+    payload->enchants.push_back(EnchantedEntry{id, level});
+    stack.extra = std::move(payload);
+}
+
 inline void write_enchants_nbt(ByteWriter& out,
                                const std::vector<EnchantedEntry>& enchants) {
     const auto put = [&out](std::string_view text) {

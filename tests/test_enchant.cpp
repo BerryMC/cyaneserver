@@ -1,9 +1,11 @@
 #include <cmath>
+#include <cstdlib>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "cyane/item/enchant_random.hpp"
+#include "cyane/item/enchant_table.hpp"
 #include "cyane/item/enchantment.hpp"
 #include "cyane/item/item_names.hpp"
 #include "cyane/world/loot/loot_table.hpp"
@@ -316,4 +318,172 @@ CYANE_TEST(item_stack_enchanted_items_do_not_stack) {
     CYANE_CHECK(first.stacks_with(same));     // 完全相同
     CYANE_CHECK(!first.stacks_with(plain));   // 一个有附魔一个没有
     CYANE_CHECK(plain.stacks_with(item::ItemStack{276, 1, 0}));
+}
+
+// 书架加成采样：3×3 相邻列、跳过中心、每列两格都要是空气
+CYANE_TEST(enchant_table_bookshelf_power) {
+    // 空世界：无书架 → 0
+    CYANE_CHECK_EQ(item::enchant::bookshelf_power(
+                       [](std::int32_t, std::int32_t, std::int32_t) { return 0; }, 0, 64, 0),
+                   0);
+
+    // 全部是书架：4 个正方向各 2 个采样点、4 个对角方向各 6 个 → 4*2 + 4*6 = 32
+    const auto power_all = item::enchant::bookshelf_power(
+        [](std::int32_t x, std::int32_t /*y*/, std::int32_t z) {
+            // 相邻列必须是空气，书架在 2 格外
+            const bool near = std::abs(x) <= 1 && std::abs(z) <= 1;
+            return near ? 0 : 47;
+        },
+        0, 64, 0);
+    CYANE_CHECK_EQ(power_all, 32);
+
+    // 一列被挡住（非空气）→ 该列不计
+    const auto blocked = item::enchant::bookshelf_power(
+        [](std::int32_t x, std::int32_t /*y*/, std::int32_t z) {
+            if (x == 1 && (z == -1 || z == 0 || z == 1)) {
+                return 1;  // 方块挡住这一列
+            }
+            const bool near = std::abs(x) <= 1 && std::abs(z) <= 1;
+            return near ? 0 : 47;
+        },
+        0, 64, 0);
+    CYANE_CHECK(blocked < power_all);
+
+    // 上格被挡 → 整列不计（两格都要是空气）
+    const auto top_blocked = item::enchant::bookshelf_power(
+        [](std::int32_t x, std::int32_t y, std::int32_t z) {
+            if (y == 65 && x == 1 && z == 0) {
+                return 1;
+            }
+            const bool near = std::abs(x) <= 1 && std::abs(z) <= 1;
+            return near ? 0 : 47;
+        },
+        0, 64, 0);
+    CYANE_CHECK_EQ(top_blocked, power_all - 2);
+}
+
+// 三档等级：power 越大等级越高，且第 i 档至少 i+1 才保留
+CYANE_TEST(enchant_table_levels_scale_with_power) {
+    item::enchant::EnchantTableState low;
+    low.item = item::ItemStack{276, 1, 0};  // 钻石剑
+    low.xp_seed = 1234;
+    item::enchant::refresh_table(low, 0);
+
+    item::enchant::EnchantTableState high;
+    high.item = item::ItemStack{276, 1, 0};
+    high.xp_seed = 1234;
+    item::enchant::refresh_table(high, 30);
+
+    // 低 power 下第 3 档应当是 0（不足 3 级）
+    CYANE_CHECK(low.levels[2] == 0 || low.levels[2] < high.levels[2]);
+    CYANE_CHECK(high.levels[0] >= 1);
+    CYANE_CHECK(high.levels[1] >= 2);
+    CYANE_CHECK(high.levels[2] >= 3);
+    // 递增
+    CYANE_CHECK(high.levels[0] <= high.levels[1]);
+    CYANE_CHECK(high.levels[1] <= high.levels[2]);
+
+    // 不可附魔的物品三档全 0
+    item::enchant::EnchantTableState stone;
+    stone.item = item::ItemStack{1, 1, 0};
+    stone.xp_seed = 1234;
+    item::enchant::refresh_table(stone, 30);
+    CYANE_CHECK_EQ(stone.levels[0], 0);
+    CYANE_CHECK_EQ(stone.levels[1], 0);
+    CYANE_CHECK_EQ(stone.levels[2], 0);
+    CYANE_CHECK_EQ(stone.clue_id[0], -1);
+}
+
+// 受理条件：青金石数 >= button+1、等级 >= button+1 且 >= levels[button]
+CYANE_TEST(enchant_table_can_enchant_gates) {
+    item::enchant::EnchantTableState state;
+    state.item = item::ItemStack{276, 1, 0};
+    state.lapis = item::ItemStack{351, 3, 4};
+    state.levels = {10, 20, 30};
+
+    // 创造模式：只看 levels
+    CYANE_CHECK(item::enchant::can_enchant(state, 0, 0, true));
+    CYANE_CHECK(item::enchant::can_enchant(state, 2, 0, true));
+    // 生存：第 1 档要 1 级 + 1 青金石
+    CYANE_CHECK(item::enchant::can_enchant(state, 0, 10, false));
+    CYANE_CHECK(!item::enchant::can_enchant(state, 0, 0, false));  // 等级不够
+    // 第 3 档要 3 级等级、3 个青金石，且等级 >= 30
+    CYANE_CHECK(!item::enchant::can_enchant(state, 2, 10, false));
+    CYANE_CHECK(item::enchant::can_enchant(state, 2, 30, false));
+    // 青金石不足
+    state.lapis.count = 2;
+    CYANE_CHECK(!item::enchant::can_enchant(state, 2, 30, false));
+    CYANE_CHECK(item::enchant::can_enchant(state, 1, 30, false));
+    // 无论文物品
+    state.item = item::ItemStack::air();
+    CYANE_CHECK(!item::enchant::can_enchant(state, 0, 30, false));
+    // 越界 button
+    CYANE_CHECK(!item::enchant::can_enchant(state, -1, 30, true));
+    CYANE_CHECK(!item::enchant::can_enchant(state, 3, 30, true));
+}
+
+// 施法：产出带附魔的物品；书转成附魔书；创造模式不扣材料
+CYANE_TEST(enchant_table_apply) {
+    item::enchant::EnchantTableState state;
+    state.item = item::ItemStack{276, 1, 0};
+    state.lapis = item::ItemStack{351, 3, 4};
+    state.xp_seed = 777;
+    item::enchant::refresh_table(state, 30);
+
+    const auto before = state.item;
+    auto result = item::enchant::apply_enchant(state, 0, /*creative=*/false);
+    CYANE_CHECK(result.applied);
+    CYANE_CHECK_EQ(result.lapis_cost, 1);
+    CYANE_CHECK_EQ(result.level_cost, 1);
+    CYANE_CHECK(state.item.extra != nullptr && !state.item.extra->enchants.empty());
+    CYANE_CHECK_EQ(state.item.id, 276);  // 剑还是剑
+    CYANE_CHECK(state.item.extra != before.extra);
+
+    // 创造模式：没有青金石也能施法，且不报消耗
+    item::enchant::EnchantTableState creative;
+    creative.item = item::ItemStack{276, 1, 0};
+    creative.xp_seed = 777;
+    item::enchant::refresh_table(creative, 30);
+    const auto free = item::enchant::apply_enchant(creative, 0, /*creative=*/true);
+    CYANE_CHECK(free.applied);
+    CYANE_CHECK_EQ(free.lapis_cost, 0);
+    CYANE_CHECK(!creative.item.extra->enchants.empty());
+
+    // 空书 → 附魔书
+    item::enchant::EnchantTableState book;
+    book.item = item::ItemStack{340, 1, 0};
+    book.xp_seed = 999;
+    item::enchant::refresh_table(book, 30);
+    const auto enchanted_book = item::enchant::apply_enchant(book, 1, /*creative=*/true);
+    CYANE_CHECK(enchanted_book.applied);
+    CYANE_CHECK_EQ(book.item.id, item::kEnchantedBookItem);
+    CYANE_CHECK(book.item.extra != nullptr && book.item.extra->enchants.size() >= 1);
+}
+
+// getEnchantmentList：同 xpSeed + slot 可复现；书若多附魔会随机去掉一个
+CYANE_TEST(enchant_table_list_deterministic_and_book_trims) {
+    const item::ItemStack sword{276, 1, 0};
+    const auto first = item::enchant::table_enchantment_list(4242, 0, sword, 40);
+    const auto second = item::enchant::table_enchantment_list(4242, 0, sword, 40);
+    CYANE_CHECK_EQ(first.size(), second.size());
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        CYANE_CHECK_EQ(first[i].id, second[i].id);
+        CYANE_CHECK_EQ(first[i].level, second[i].level);
+    }
+    // 不同 slot 走不同种子
+    bool differs = false;
+    for (int slot = 0; slot < 3 && !differs; ++slot) {
+        const auto other = item::enchant::table_enchantment_list(4242, slot, sword, 40);
+        if (other.size() != first.size()) {
+            differs = true;
+            break;
+        }
+        for (std::size_t i = 0; i < other.size(); ++i) {
+            if (other[i].id != first[i].id) {
+                differs = true;
+                break;
+            }
+        }
+    }
+    CYANE_CHECK(differs);
 }

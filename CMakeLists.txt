@@ -126,6 +126,7 @@ add_library(cyane_net
   src/net/connection_drops.cpp
   src/net/connection_container.cpp
   src/net/connection_furnace.cpp
+  src/net/connection_enchant.cpp
   src/net/connection_table.cpp
   src/net/connection_mobs.cpp
   src/net/connection_persistence.cpp

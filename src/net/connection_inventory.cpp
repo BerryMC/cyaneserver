@@ -97,6 +97,11 @@ bool Connection::handle_play_click_window(ByteSpan payload) {
         finish_click(cursor_item_);
         return true;
     }
+    if (*window_id == kEnchantWindowId && enchant_open_) {
+        apply_enchant_click(*slot, *button, *mode, *clicked);
+        finish_click(cursor_item_);
+        return true;
+    }
     // 只处理玩家自身背包 windowId=0；其余窗口本阶段照旧回滚
     item::ItemStack expected_click;
     if (*window_id == 0) {

@@ -77,6 +77,7 @@ inline constexpr std::uint16_t kStateDispenser = 23 << 4;      // 发射器
 inline constexpr std::uint16_t kStateChest = 54 << 4;          // 箱子方块 id=54
 inline constexpr std::uint16_t kStateCraftingTable = 58 << 4;  // 工作台方块 id=58
 inline constexpr std::uint16_t kStateFurnace = 61 << 4;        // 熔炉方块 id=61
+inline constexpr std::uint16_t kStateEnchantingTable = 116 << 4;  // 附魔台方块 id=116
 inline constexpr std::uint16_t kStateEmeraldOre = 129 << 4;
 inline constexpr std::uint16_t kStateHopper = 154 << 4;        // 漏斗
 inline constexpr std::uint16_t kStateDropper = 158 << 4;       // 投掷器

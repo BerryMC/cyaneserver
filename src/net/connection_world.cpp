@@ -160,6 +160,9 @@ bool Connection::handle_play_digging(ByteSpan payload) {
                 close_client_window(kFurnaceWindowId);
             }
         }
+        if (prev_id == world::block_id(world::kStateEnchantingTable) && enchant_open_) {
+            close_enchanting_table();
+        }
         if (context_.crafting_tables != nullptr &&
             prev_id == world::block_id(world::kStateCraftingTable)) {
             const auto grid = context_.crafting_tables->cells(bkey);
@@ -310,6 +313,10 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
         if (context_.crafting_tables != nullptr &&
             clicked == world::block_id(world::kStateCraftingTable)) {
             open_crafting_table(detail::block_key(cx, cy, cz));
+            return true;
+        }
+        if (clicked == world::block_id(world::kStateEnchantingTable)) {
+            open_enchanting_table(detail::block_key(cx, cy, cz));
             return true;
         }
         // 打火石点黑曜石：在相邻空气处点火，再由 BlockPortal 识别门框

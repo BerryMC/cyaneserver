@@ -25,6 +25,7 @@
 #include "cyane/proto/play_fields.hpp"
 #include "cyane/entity/player_manager.hpp"
 #include "cyane/item/crafting.hpp"
+#include "cyane/item/enchant_table.hpp"
 #include "cyane/item/player_inventory.hpp"
 #include "cyane/net/slot_click.hpp"
 #include "cyane/net/block_ticks.hpp"
@@ -192,6 +193,14 @@ private:
                            const item::ItemStack& clicked);
     // 工作台窗口（windowId=4，10 槽：0-8 格、9 结果）：打开/点击/结果计算
     void open_crafting_table(std::int64_t table_key);
+    // 附魔台：开窗、点击、附魔
+    void open_enchanting_table(std::int64_t table_key);
+    void close_enchanting_table();
+    void refresh_enchanting_table();
+    void send_enchanting_table_properties();
+    void apply_enchant_click(std::int16_t slot, std::uint8_t button, std::int32_t mode,
+                             const item::ItemStack& clicked);
+    bool handle_play_enchant_item(ByteSpan payload);
     void apply_table_click(std::int16_t slot, std::uint8_t button, std::int32_t mode,
                            const item::ItemStack& clicked);
     [[nodiscard]] item::ItemStack compute_table_result() const;
@@ -353,6 +362,11 @@ private:
     std::int64_t open_table_key_{0};
     bool table_open_{false};
     static constexpr std::uint8_t kCraftingTableWindowId = 4;
+    // 附魔台窗口（ContainerEnchantment）：windowId=3，服务端保留 2 格 + 玩家背包
+    static constexpr std::uint8_t kEnchantWindowId = 3;
+    item::enchant::EnchantTableState enchant_state_{};
+    bool enchant_open_{false};
+    std::int64_t enchant_key_{0};
     // 小容器窗口（发射器/投掷器/漏斗）：布局同箱子式，容器格数 9 或 5
     std::int64_t open_small_key_{0};
     bool small_open_{false};

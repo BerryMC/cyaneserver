@@ -399,8 +399,17 @@ WorldPersistence，`set_end_generator` 用末地地形 + 末地城；
 - 战利品表 `enchant_randomly` / `enchant_with_levels` 已从 Noop 转为真正生效
   （书会转成附魔书 403）
 
-**仍未实现**：附魔的**效果**（锋利加伤、保护减伤、抢夺加成、耐久节省、附魔台方块的
-三选一界面与书架加成、铁砧）；`set_nbt`（ItemStack 完整 NBT）；
+**附魔台已实现**（`item/enchant_table.hpp` + `src/net/connection_enchant.cpp`）：
+- `ContainerEnchantment.onCraftMatrixChanged` 逐行转写：书架加成采样
+  （3×3 相邻列、跳过中心、两格都须空气；正/对角方向的 half-step 采样点）、
+  `xpSeed` 播种三档等级、`levels[i] < i+1 → 0`
+- 窗口属性 0..9 全量下发（三档等级 / xpSeed&-16 / 附魔 id 提示 / 提示等级）
+- 受理条件（青金石 ≥ id+1、等级 ≥ id+1 且 ≥ levels[id]、创造模式免）
+- 施加附魔（书转附魔书 403、附魔后重掷 xpSeed、播 block.enchantment_table.use）
+- 开窗/关窗/点击/Shift 移入的完整槽位映射（台面 2 格 + 背包 36 格）
+
+**仍未实现**：附魔的**效果**（锋利加伤、保护减伤、抢夺加成、耐久节省、荆棘反伤）；
+铁砧（合并/命名/修复）；`set_nbt`（ItemStack 完整 NBT）；
 生物掉落仍走 `mob_types.hpp` 的内建表而非 `entities/*.json`；
 矿车箱（`abandoned_mineshaft` 的 `EntityMinecartChest`）因缺矿车实体未接；
 `structure_template.hpp` 的 `resolve_state` 不解析 chest 的 `facing` 属性

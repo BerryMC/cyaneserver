@@ -82,21 +82,6 @@ public:
     }
 };
 
-// ItemStack.addEnchantment：同 id 覆盖等级，否则追加。放在共享载荷里，写时复制。
-inline void append_enchantment(item::ItemStack& stack, std::int8_t id, std::int8_t level) {
-    auto payload = stack.extra != nullptr ? std::make_shared<item::ItemExtra>(*stack.extra)
-                                          : std::make_shared<item::ItemExtra>();
-    for (auto& entry : payload->enchants) {
-        if (entry.id == id) {
-            entry.level = level;
-            stack.extra = std::move(payload);
-            return;
-        }
-    }
-    payload->enchants.push_back(item::EnchantedEntry{id, level});
-    stack.extra = std::move(payload);
-}
-
 // 1.12.2 原版掉落函数（LootFunction 的已实现子类）
 class LootFunction {
 public:

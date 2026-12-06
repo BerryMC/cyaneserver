@@ -68,6 +68,9 @@ bool Connection::handle_play_inner(std::int32_t packet_id, ByteSpan payload) {
     if (packet_id == proto::play_sb::kClickWindow) {
         return handle_play_click_window(payload);
     }
+    if (packet_id == proto::play_sb::kEnchantItem) {
+        return handle_play_enchant_item(payload);
+    }
     if (packet_id == proto::play_sb::kClientCommand) {
         return handle_play_client_command(payload);
     }
