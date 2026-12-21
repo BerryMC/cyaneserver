@@ -152,8 +152,9 @@ CYANE_TEST(command_dispatcher_executes_unified_commands) {
 
     // 4. Tab 补全：命令名
     const auto matches = cyane::game::CommandDispatcher::tab_complete(console, *srv, "/ti");
-    CYANE_CHECK_EQ(matches.size(), std::size_t{1});
-    CYANE_CHECK_EQ(matches[0], "/time");
+    // 1.12.2 里以 "ti" 开头的是 time 与 title 两条
+    CYANE_CHECK_EQ(matches.size(), std::size_t{2});
+    CYANE_CHECK(std::find(matches.begin(), matches.end(), "/time") != matches.end());
 
     // 5. Tab 补全：/kill + 空格 → 补全实体选择器（而非重复 /kill）
     const auto kill_matches = cyane::game::CommandDispatcher::tab_complete(console, *srv, "/kill ");
@@ -338,7 +339,7 @@ CYANE_TEST(weather_command_drives_rain_and_thunder_state) {
     CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv, "weather rain 0"));
     CYANE_CHECK(!srv->is_raining());
     CYANE_CHECK_EQ(console.messages.size(), std::size_t{1});
-    CYANE_CHECK(console.messages[0].find("less than 1") != std::string::npos);
+    CYANE_CHECK(console.messages[0].find("is too small, it must be at least 1") != std::string::npos);
 }
 
 CYANE_TEST(difficulty_command_sets_state_and_names) {
@@ -352,19 +353,20 @@ CYANE_TEST(difficulty_command_sets_state_and_names) {
     CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv, "difficulty hard"));
     CYANE_CHECK(srv->difficulty() == cyane::world::EnumDifficulty::Hard);
     CYANE_CHECK(console.messages.size() == 1);
-    CYANE_CHECK(console.messages[0] == "The difficulty has been set to Hard");
+    CYANE_CHECK(console.messages[0] == "Set game difficulty to Hard");
 
     // 首字母简写 + 大小写不敏感
     console.messages.clear();
     CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv, "difficulty P"));
     CYANE_CHECK(srv->difficulty() == cyane::world::EnumDifficulty::Peaceful);
-    CYANE_CHECK(console.messages[0] == "The difficulty has been set to Peaceful");
+    CYANE_CHECK(console.messages[0] == "Set game difficulty to Peaceful");
 
     // 非法值：commands.difficulty.failure
     console.messages.clear();
     CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv, "difficulty nope"));
     CYANE_CHECK(console.messages.size() == 1);
-    CYANE_CHECK(console.messages[0].find("Difficulty does not exist") != std::string::npos);
+    // 1.12.2 的 en_us.lang 没有 commands.difficulty.failure，客户端按翻译键原样显示
+    CYANE_CHECK(console.messages[0].find("commands.difficulty.failure") != std::string::npos);
     CYANE_CHECK(srv->difficulty() == cyane::world::EnumDifficulty::Peaceful);
 }
 
@@ -399,12 +401,12 @@ CYANE_TEST(gamerule_command_matches_vanilla_semantics) {
     console.messages.clear();
     CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv, "gamerule keepInventory yes"));
     CYANE_CHECK(srv->game_rules().get_bool("keepInventory"));
-    CYANE_CHECK(console.messages[0].find("not a valid boolean") != std::string::npos);
+    CYANE_CHECK(console.messages[0].find("true or false") != std::string::npos);
 
     // 未知规则查询
     console.messages.clear();
     CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv, "gamerule noSuchRule"));
-    CYANE_CHECK(console.messages[0].find("There is no game rule named noSuchRule") != std::string::npos);
+    CYANE_CHECK(console.messages[0].find("No game rule called 'noSuchRule' is available") != std::string::npos);
 }
 
 CYANE_TEST(config_load_or_create_writes_default_and_preserves_existing) {

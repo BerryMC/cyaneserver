@@ -1771,6 +1771,60 @@ bool Server::kill_player_by_name(std::string_view name) {
     return hub_->send_kill(target_id);
 }
 
+bool Server::modify_experience_level(std::string_view name, std::int32_t delta) {
+    const std::uint32_t target_id = hub_->player_id_by_name(name);
+    if (target_id == 0) {
+        return false;
+    }
+    return hub_->send_experience_level(target_id, delta);
+}
+
+std::uint32_t Server::summon_mob(std::int32_t type, double x, double y, double z, float yaw) {
+    if (mobs_ == nullptr || hub_ == nullptr) {
+        return 0;
+    }
+    const auto id = mobs_->spawn(type, x, y, z, yaw);
+    if (id == 0) {
+        return 0;
+    }
+    const auto cpos = world::ChunkPos::from_world(static_cast<std::int32_t>(x),
+                                                  static_cast<std::int32_t>(z));
+    if (!cpos) {
+        return id;
+    }
+    ByteWriter writer;
+    net::writers::encode_spawn_mob(writer, id, type, x, y, z, yaw);
+    hub_->broadcast_near(cpos->x, cpos->z, std::clamp(config_.view_distance, 2, 8), 0,
+                         proto::play_cb::kSpawnMob, writer.data());
+    // 骷髅持弓（与自然刷怪一致）
+    if (type == 51) {
+        ByteWriter equip;
+        net::writers::encode_skeleton_bow(equip, id);
+        hub_->broadcast_near(cpos->x, cpos->z, std::clamp(config_.view_distance, 2, 8), 0,
+                             proto::play_cb::kEntityEquipment, equip.data());
+    }
+    return id;
+}
+
+bool Server::apply_potion_effect(std::string_view name, std::int32_t effect_id,
+                                 std::int32_t duration, std::int32_t amplifier, bool ambient,
+                                 bool particles) {
+    const std::uint32_t target_id = hub_->player_id_by_name(name);
+    if (target_id == 0) {
+        return false;
+    }
+    return hub_->send_potion_effect(target_id, effect_id, duration, amplifier, ambient, particles,
+                                    false);
+}
+
+bool Server::clear_potion_effects(std::string_view name) {
+    const std::uint32_t target_id = hub_->player_id_by_name(name);
+    if (target_id == 0) {
+        return false;
+    }
+    return hub_->send_potion_effect(target_id, 0, 0, 0, false, true, true);
+}
+
 std::vector<std::string> Server::kill_all_players() {
     std::vector<std::string> killed;
     const auto names = hub_->all_player_names();

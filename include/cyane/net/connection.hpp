@@ -26,6 +26,8 @@
 #include "cyane/entity/player_manager.hpp"
 #include "cyane/item/crafting.hpp"
 #include "cyane/item/enchant_combat.hpp"
+#include "cyane/item/potion.hpp"
+#include "cyane/item/anvil.hpp"
 #include "cyane/item/enchant_table.hpp"
 #include "cyane/item/player_inventory.hpp"
 #include "cyane/net/slot_click.hpp"
@@ -202,6 +204,20 @@ private:
     void apply_enchant_click(std::int16_t slot, std::uint8_t button, std::int32_t mode,
                              const item::ItemStack& clicked);
     bool handle_play_enchant_item(ByteSpan payload);
+    // 铁砧：开窗、点击、改名（MC|ItemName）、属性同步
+    void open_anvil(std::int64_t anvil_key);
+    void close_anvil();
+    void refresh_anvil();
+    void send_anvil_window();
+    void send_anvil_property();
+    void apply_anvil_click(std::int16_t slot, std::uint8_t button, std::int32_t mode,
+                           const item::ItemStack& clicked);
+    bool handle_play_plugin_message(ByteSpan payload);
+    // 药水效果：/effect 与药水投掷物用
+    void apply_potion_effect(const item::potion::PotionEffect& effect);
+    void remove_potion_effect(std::int32_t effect_id);
+    void clear_potion_effects();
+    [[nodiscard]] bool is_potion_active(std::int32_t effect_id) const;
     void apply_table_click(std::int16_t slot, std::uint8_t button, std::int32_t mode,
                            const item::ItemStack& clicked);
     [[nodiscard]] item::ItemStack compute_table_result() const;
@@ -342,6 +358,8 @@ private:
     // 玩家经验（Bar、Level、TotalExperience）
     float experience_{0.0f};
     int experience_level_{0};
+    // 玩家身上的药水效果（EntityPlayer.activePotionsMap）
+    std::vector<item::potion::PotionEffect> active_effects_;
     // 荆棘本次反伤值（>0 表示本 tick 应反伤攻击者）
     float thorns_reflect_{0.0f};
     int experience_total_{0};
@@ -369,7 +387,12 @@ private:
     static constexpr std::uint8_t kCraftingTableWindowId = 4;
     // 附魔台窗口（ContainerEnchantment）：windowId=3，服务端保留 2 格 + 玩家背包
     static constexpr std::uint8_t kEnchantWindowId = 3;
+    // 铁砧窗口（ContainerRepair）：windowId=6
+    static constexpr std::uint8_t kAnvilWindowId = 6;
     item::enchant::EnchantTableState enchant_state_{};
+    item::anvil::State anvil_state_{};
+    bool anvil_open_{false};
+    std::int64_t anvil_key_{0};
     bool enchant_open_{false};
     std::int64_t enchant_key_{0};
     // 小容器窗口（发射器/投掷器/漏斗）：布局同箱子式，容器格数 9 或 5

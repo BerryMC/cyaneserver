@@ -64,6 +64,17 @@ struct HubMessage {
     std::uint8_t give_count{0};
     std::int16_t give_damage{0};
     bool clear_flag{false};
+    // 药水效果通道：effect_flag=true 时按 effect_clear / effect_id 分派
+    bool effect_flag{false};
+    bool effect_clear{false};
+    std::int32_t effect_id{0};
+    std::int32_t effect_duration{0};
+    std::int32_t effect_amplifier{0};
+    bool effect_ambient{false};
+    bool effect_particles{true};
+    // 经验等级通道：level_flag=true 时按 level_delta 加减等级（/xp <n>L）
+    bool level_flag{false};
+    std::int32_t level_delta{0};
 };
 
 // 线程安全的多人广播中心：连接跨 reactor 线程时也安全。
@@ -163,6 +174,43 @@ public:
         message.damage_explosion = kind == DamageKind::explosion;
         message.damage_projectile = kind == DamageKind::projectile;
         message.damage_attacker = attacker;
+        std::lock_guard<std::mutex> mlock(it->second->mailbox_mutex);
+        it->second->mailbox.push_back(std::move(message));
+        return true;
+    }
+
+    // 经验等级：直接增减等级（/xp <n>L 与 /xp <n>L 负数形式）
+    bool send_experience_level(std::uint32_t target_id, std::int32_t delta) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = players_.find(target_id);
+        if (it == players_.end()) {
+            return false;
+        }
+        HubMessage message{.packet_id = 0, .payload = Bytes{}, .gamemode = -1};
+        message.level_flag = true;
+        message.level_delta = delta;
+        std::lock_guard<std::mutex> mlock(it->second->mailbox_mutex);
+        it->second->mailbox.push_back(std::move(message));
+        return true;
+    }
+
+    // 药水效果：apply（effect_clear=false）/ clear（effect_clear=true）
+    bool send_potion_effect(std::uint32_t target_id, std::int32_t effect_id,
+                            std::int32_t duration, std::int32_t amplifier, bool ambient,
+                            bool particles, bool clear_all) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = players_.find(target_id);
+        if (it == players_.end()) {
+            return false;
+        }
+        HubMessage message{.packet_id = 0, .payload = Bytes{}, .gamemode = -1};
+        message.effect_flag = true;
+        message.effect_clear = clear_all;
+        message.effect_id = effect_id;
+        message.effect_duration = duration;
+        message.effect_amplifier = amplifier;
+        message.effect_ambient = ambient;
+        message.effect_particles = particles;
         std::lock_guard<std::mutex> mlock(it->second->mailbox_mutex);
         it->second->mailbox.push_back(std::move(message));
         return true;

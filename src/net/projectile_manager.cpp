@@ -135,4 +135,70 @@ std::vector<ArrowHit> ProjectileManager::tick(world::World& world, const PlayerH
     return hits;
 }
 
+void ProjectileManager::spawn_potion(std::uint32_t thrower_id, double x, double y, double z,
+                                     double vx, double vy, double vz,
+                                     std::int16_t potion_damage, bool lingering) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    PotionProjectile potion;
+    potion.entity_id = entity::allocate_entity_id();
+    potion.thrower_id = thrower_id;
+    potion.x = x;
+    potion.y = y;
+    potion.z = z;
+    potion.motion_x = vx;
+    potion.motion_y = vy;
+    potion.motion_z = vz;
+    potion.potion_damage = potion_damage;
+    potion.lingering = lingering;
+    potions_.push_back(potion);
+}
+
+std::vector<PotionSplash> ProjectileManager::tick_potions(world::World& world) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    std::vector<PotionSplash> hits;
+    for (std::size_t i = 0; i < potions_.size();) {
+        auto& potion = potions_[i];
+        ++potion.ticks_in_air;
+        const double from_x = potion.x;
+        const double from_y = potion.y;
+        const double from_z = potion.z;
+        potion.x += potion.motion_x;
+        potion.y += potion.motion_y;
+        potion.z += potion.motion_z;
+        // EntityThrowable：f1 = 0.99，Y 再减 0.03（水中为 0.8）
+        potion.motion_x *= 0.99;
+        potion.motion_y *= 0.99;
+        potion.motion_z *= 0.99;
+        potion.motion_y -= 0.03;
+        // 命中方块：线段射线
+        const auto t_block =
+            world::block_ray_hit(world, from_x, from_y, from_z, potion.x, potion.y, potion.z);
+        bool impacted = t_block.has_value();
+        if (impacted) {
+            potion.x = from_x + (potion.x - from_x) * *t_block;
+            potion.y = from_y + (potion.y - from_y) * *t_block;
+            potion.z = from_z + (potion.z - from_z) * *t_block;
+        }
+        // 1200 tick 未落地也消失（EntityThrowable.ticksInGround 分支不适用，这里兜底）
+        if (!impacted && potion.ticks_in_air > 1200) {
+            impacted = true;
+        }
+        if (impacted) {
+            PotionSplash splash;
+            splash.entity_id = potion.entity_id;
+            splash.thrower_id = potion.thrower_id;
+            splash.x = potion.x;
+            splash.y = potion.y;
+            splash.z = potion.z;
+            splash.potion_damage = potion.potion_damage;
+            splash.lingering = potion.lingering;
+            hits.push_back(splash);
+            potions_[i] = potions_.back();
+            potions_.pop_back();
+            continue;
+        }
+        ++i;
+    }
+    return hits;
+}
 }  // namespace cyane::net

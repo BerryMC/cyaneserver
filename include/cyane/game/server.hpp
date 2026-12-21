@@ -27,6 +27,7 @@
 #include "cyane/game/status.hpp"
 #include "cyane/net/net_service.hpp"
 #include "cyane/world/boss_info.hpp"
+#include "cyane/game/scoreboard.hpp"
 #include "cyane/world/loot/loot_table.hpp"
 #include "cyane/world/dragon.hpp"
 #include "cyane/world/end_spikes.hpp"
@@ -94,6 +95,19 @@ public:
     void broadcast_system_message(std::string_view message);
     // 根据玩家名杀死一名在线玩家（控制台 /kill 命令）
     [[nodiscard]] bool kill_player_by_name(std::string_view name);
+    // 药水效果：给某个玩家施加/清除（/effect 与药水投掷物用）
+    [[nodiscard]] bool apply_potion_effect(std::string_view name, std::int32_t effect_id,
+                                           std::int32_t duration, std::int32_t amplifier,
+                                           bool ambient, bool particles);
+    [[nodiscard]] bool clear_potion_effects(std::string_view name);
+    // 计分板（ServerScoreboard：每个世界一份，随 level.dat/data 存档）
+    [[nodiscard]] game::Scoreboard& scoreboard() noexcept { return scoreboard_; }
+    [[nodiscard]] const game::Scoreboard& scoreboard() const noexcept { return scoreboard_; }
+    // /xp <n>L：直接增减经验等级
+    [[nodiscard]] bool modify_experience_level(std::string_view name, std::int32_t delta);
+    // /summon 与刷怪笼：在指定位置生成一个生物并广播 SpawnMob
+    [[nodiscard]] std::uint32_t summon_mob(std::int32_t type, double x, double y, double z,
+                                           float yaw);
     // 杀死所有在线玩家（/kill @a），返回被杀玩家名列表
     std::vector<std::string> kill_all_players();
     // 杀死指定坐标附近最近的玩家（/kill @p），返回被杀玩家名（空表示无）
@@ -207,6 +221,7 @@ private:
     std::unique_ptr<game::WorldPersistence> persistence_;
     // 战利品表（三套维度共用一份只读表集）
     std::shared_ptr<world::loot::LootTableManager> loot_tables_;
+    game::Scoreboard scoreboard_;
     // 末地龙战状态（DragonFightManager 的服务端等价物）
     world::BossInfoServer dragon_boss_{0, "Ender Dragon", world::BossColor::Pink,
                                        world::BossOverlay::Progress};

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "connection_detail.hpp"
+#include "cyane/item/durability.hpp"
 #include "cyane/item/enchant_combat.hpp"
 #include "cyane/net/packet_writers.hpp"
 #include "cyane/core/log.hpp"
@@ -131,6 +132,35 @@ bool Connection::handle_play_digging(ByteSpan payload) {
         return true;
     }
     stop_digging(false);
+    // Item.onBlockDestroyed：破坏方块后主手物品掉耐久（ItemStack.damageItem）
+    {
+        const auto hotbar_index = item::PlayerInventory::hotbar_slot(selected_slot_);
+        auto held = inventory_.slot(hotbar_index);
+        if (item::is_damageable(held)) {
+            const auto break_state = context_.world != nullptr
+                                          ? context_.world->block_at(bx, by, bz)
+                                          : world::kStateAir;
+            const float hardness = world::block_hardness(world::block_id(break_state));
+            const int amount = item::block_break_damage(held.id, hardness);
+            if (amount > 0) {
+                static thread_local world::gen::JavaRandom dura_rand{std::random_device{}()};
+                if (item::damage_item(held, amount, dura_rand, creative)) {
+                    // 损坏：播 item.break 音效
+                    ByteWriter sound;
+                    writers::write_named_sound(
+                        sound, 133 /*entity.item.break*/,
+                        proto::sound_category::kPlayers,
+                        static_cast<std::int32_t>(player_pos_.x),
+                        static_cast<std::int32_t>(player_pos_.y),
+                        static_cast<std::int32_t>(player_pos_.z), 0.8f,
+                        0.8f + static_cast<float>(std::rand() % 100) / 500.0f);
+                    send_packet(proto::play_cb::kSoundEffect, sound.data());
+                }
+                inventory_.set_slot(hotbar_index, held);
+                send_slot(0, static_cast<std::int16_t>(hotbar_index), held);
+            }
+        }
+    }
     // 破坏前记录原方块，用于生成掉落物（生存模式且非空气）
     const std::uint16_t prev = context_.world != nullptr ? context_.world->block_at(bx, by, bz)
                                                          : world::kStateAir;
@@ -166,6 +196,9 @@ bool Connection::handle_play_digging(ByteSpan payload) {
         }
         if (prev_id == world::block_id(world::kStateEnchantingTable) && enchant_open_) {
             close_enchanting_table();
+        }
+        if (prev_id == 145 && anvil_open_) {
+            close_anvil();
         }
         if (context_.crafting_tables != nullptr &&
             prev_id == world::block_id(world::kStateCraftingTable)) {
@@ -321,6 +354,11 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
         }
         if (clicked == world::block_id(world::kStateEnchantingTable)) {
             open_enchanting_table(detail::block_key(cx, cy, cz));
+            return true;
+        }
+        // 铁砧（Anvil / ChippedAnvil / DamagedAnvil 共用 145，meta 0..2 决定损伤程度）
+        if (clicked == 145) {
+            open_anvil(detail::block_key(cx, cy, cz));
             return true;
         }
         // 打火石点黑曜石：在相邻空气处点火，再由 BlockPortal 识别门框

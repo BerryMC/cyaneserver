@@ -5,6 +5,7 @@
 #include <random>
 
 #include "cyane/core/log.hpp"
+#include "cyane/item/durability.hpp"
 #include "cyane/item/enchant_combat.hpp"
 #include "cyane/net/packet_writers.hpp"
 #include "cyane/item/item_traits.hpp"
@@ -133,6 +134,25 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
         const auto knockback_level = item::enchant::level_of(held, 19);
         const float knockback = outcome.knockback + static_cast<float>(knockback_level) * 0.5f;
 
+        // Item.hitEntity：剑扣 1、工具扣 2（ItemSword/ItemTool 各自覆写）
+        {
+            const auto hotbar_index = item::PlayerInventory::hotbar_slot(selected_slot_);
+            auto held_stack = inventory_.slot(hotbar_index);
+            if (item::is_damageable(held_stack)) {
+                const auto kind = item::tool_of(held_stack.id).kind;
+                const int cost = kind == item::ToolKind::sword ? 1
+                                 : (kind == item::ToolKind::pickaxe || kind == item::ToolKind::axe ||
+                                    kind == item::ToolKind::shovel)
+                                       ? 2
+                                       : 0;
+                if (cost > 0) {
+                    static thread_local world::gen::JavaRandom dura_rand{std::random_device{}()};
+                    (void)item::damage_item(held_stack, cost, dura_rand, false);
+                    inventory_.set_slot(hotbar_index, held_stack);
+                    send_slot(0, static_cast<std::int16_t>(hotbar_index), held_stack);
+                }
+            }
+        }
         const auto hurt = context_.mobs->damage(static_cast<std::uint32_t>(*target), damage,
                                                 player_pos_.x, player_pos_.z, knockback, true);
         if (!hurt.found) {
@@ -299,6 +319,21 @@ void Connection::apply_damage(float amount, double from_x, double from_z,
         armor += item::armor_points(inventory_.slot(i).id);
     }
     amount = item::damage_after_armor(amount, armor, 0.0f);
+    // EntityLivingBase.attackEntityFrom → damageArmor：每件护甲扣 damage/4（下限 1）
+    {
+        static thread_local world::gen::JavaRandom armor_rand{std::random_device{}()};
+        std::array<item::ItemStack, 4> worn{};
+        for (std::size_t i = 0; i < 4; ++i) {
+            worn[i] = inventory_.slot(5 + i);
+        }
+        (void)item::damage_armor(worn, amount, armor_rand, false);
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (worn[i].id != inventory_.slot(5 + i).id || worn[i].damage != inventory_.slot(5 + i).damage) {
+                inventory_.set_slot(5 + i, worn[i]);
+                send_slot(0, static_cast<std::int16_t>(5 + i), worn[i]);
+            }
+        }
+    }
     // EnchantmentHelper.getEnchantmentModifierDamage：保护类附魔的额外减免
     // （CombatRules.getDamageAfterMagicAbsorb）
     {

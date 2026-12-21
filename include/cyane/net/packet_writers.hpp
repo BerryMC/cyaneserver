@@ -234,6 +234,32 @@ inline void write_spawn_experience_orb(ByteWriter& out, std::uint32_t entity_id,
 }
 
 // SetExperience (0x40): float experienceBar | varint level | varint totalExperience
+// SPacketEntityEffect (0x4F)：varint entityId | byte effectId | byte amplifier
+//                        | varint duration | byte flags（bit0 ambient、bit1 showParticles）
+inline void write_entity_effect(ByteWriter& out, std::int32_t entity_id, std::uint8_t effect_id,
+                                std::uint8_t amplifier, std::int32_t duration, bool ambient,
+                                bool show_particles) {
+    out.varint(entity_id);
+    out.u8(effect_id);
+    out.u8(amplifier);
+    out.varint(duration > 32767 ? 32767 : duration);
+    std::uint8_t flags = 0;
+    if (ambient) {
+        flags |= 1;
+    }
+    if (show_particles) {
+        flags |= 2;
+    }
+    out.u8(flags);
+}
+
+// SPacketRemoveEntityEffect (0x33)：varint entityId | byte effectId
+inline void write_remove_entity_effect(ByteWriter& out, std::int32_t entity_id,
+                                       std::uint8_t effect_id) {
+    out.varint(entity_id);
+    out.u8(effect_id);
+}
+
 inline void write_set_experience(ByteWriter& out, float experience_bar, std::int32_t level, std::int32_t total_experience) {
     out.f32(experience_bar);
     out.varint(level);

@@ -7,6 +7,7 @@
 
 #include "cyane/item/item_tools.hpp"
 #include "cyane/proto/packet_ids.hpp"
+#include "cyane/item/enchant_random.hpp"
 #include "cyane/world/dragon.hpp"
 #include "cyane/world/mob_types.hpp"
 #include "cyane/world/pathfinding.hpp"
@@ -105,7 +106,368 @@ std::mt19937& rng() {
     return best;
 }
 
+// Block.isNormalCube：material.isOpaque() && isFullCube() && !canProvidePower()
+// （潜影贝的附着面判定）。项目只有 is_solid（碰撞盒），这里按 1.12.2 方块表剔除
+// "有碰撞盒但不是普通立方体"的方块。
+[[nodiscard]] constexpr bool is_normal_cube(std::uint16_t state) noexcept {
+    if (!world::is_solid(state)) {
+        return false;
+    }
+    switch (world::block_id(state)) {
+        // 非完整立方体：床/活塞/台阶/楼梯/箱子/栅栏/栅栏门/墙/栏杆/玻璃板/漏斗/炼药锅/
+        // 铁砧/附魔台/酿造台/活板门/末地烛/紫颂/潜影盒/末影箱/龙蛋/蛋糕/仙人掌/蜘蛛网/
+        // 末地传送门框架/结构空位
+        case 26: case 29: case 30: case 33: case 34: case 36:
+        case 44: case 53: case 54: case 67: case 81: case 85: case 92: case 96:
+        case 101: case 102: case 107: case 108: case 109: case 113: case 114:
+        case 116: case 117: case 118: case 120: case 122: case 126: case 128:
+        case 130: case 134: case 135: case 136: case 139: case 145: case 146:
+        case 154: case 156: case 160: case 163: case 164: case 167: case 180:
+        case 182: case 183: case 184: case 185: case 186: case 187: case 188:
+        case 189: case 190: case 191: case 192: case 198: case 199: case 200:
+        case 203: case 204: case 205: case 217:
+        case 219: case 220: case 221: case 222: case 223: case 224: case 225:
+        case 226: case 227: case 228: case 229: case 230: case 231: case 232:
+        case 233: case 234:
+        // 完整但材质半透明：玻璃/染色玻璃/树叶/冰/霜冰/萤石/信标/海晶灯/TNT
+        case 18: case 20: case 46: case 79: case 89: case 95: case 138: case 161:
+        case 169: case 212:
+        // canProvidePower：发射器/音符盒/红石矿/红石块/阳光传感器
+        case 23: case 25: case 73: case 74: case 151: case 152: case 178:
+            return false;
+        default:
+            return true;
+    }
+}
+
+// EnumFacing.values() 顺序：0=下 1=上 2=北 3=南 4=西 5=东
+constexpr std::array<std::array<std::int32_t, 3>, 6> kFacingOffsets{{
+    {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0},
+}};
+constexpr std::array<std::int8_t, 6> kFacingOpposite{{1, 0, 3, 2, 5, 4}};
+
+// MerchantRecipeList.areItemStacksExactlyEqual：ItemStack.areItemsEqual（非空且 id/damage 相同）
+// && (!stack2.hasTagCompound() || stack1.hasTagCompound() && NBTUtil.areNBTEquals(stack2 的标签,
+// stack1 的标签, false))——注意 vanilla 以配方（stack2）的键为准遍历。
+[[nodiscard]] bool stacks_exactly_equal(const item::ItemStack& a, const item::ItemStack& b) {
+    if (a.empty() || b.empty() || a.id != b.id || a.damage != b.damage) {
+        return false;
+    }
+    const auto* extra_b = b.extra.get();
+    if (extra_b == nullptr) {
+        return true;
+    }
+    const auto* extra_a = a.extra.get();
+    return extra_a != nullptr &&
+           item::nbt_deep_equal(item::effective_tag(*extra_b), item::effective_tag(*extra_a));
+}
+
+[[nodiscard]] std::uint8_t to_count(std::int32_t value) noexcept {
+    return static_cast<std::uint8_t>(std::clamp(value, 1, 255));
+}
+
+// ---- 村民交易表（EntityVillager.DEFAULT_TRADE_LIST_MAP）----
+struct TradeRow {
+    std::int32_t profession{0};
+    std::int32_t career_id{0};  // 1 起
+    std::int32_t level{0};      // 1 起
+    std::vector<TradeOffer> offers{};
+};
+
+[[nodiscard]] TradeOffer emerald_for(std::int16_t item_id, std::int32_t lo, std::int32_t hi) {
+    return TradeOffer{TradeKind::emerald_for_items, item_id, 0, -1, PriceInfo{lo, hi}, PriceInfo{},
+                      {}};
+}
+
+[[nodiscard]] TradeOffer item_for(std::int16_t item_id, std::int32_t lo, std::int32_t hi,
+                                  std::int16_t damage = 0) {
+    return TradeOffer{TradeKind::list_item_for_emeralds, item_id, damage, -1, PriceInfo{lo, hi},
+                      PriceInfo{}, {}};
+}
+
+[[nodiscard]] TradeOffer item_and_emerald(std::int16_t buy_id, std::int32_t buy_lo,
+                                          std::int32_t buy_hi, std::int16_t sell_id,
+                                          std::int32_t sell_lo, std::int32_t sell_hi) {
+    return TradeOffer{TradeKind::item_and_emerald_to_item, buy_id, 0, sell_id, PriceInfo{buy_lo, buy_hi},
+                      PriceInfo{sell_lo, sell_hi}, {}};
+}
+
+[[nodiscard]] TradeOffer enchanted_item(std::int16_t item_id, std::int32_t lo, std::int32_t hi) {
+    return TradeOffer{TradeKind::enchanted_item_for_emeralds, item_id, 0, -1, PriceInfo{lo, hi},
+                      PriceInfo{}, {}};
+}
+
+[[nodiscard]] TradeOffer enchanted_book() {
+    return TradeOffer{TradeKind::enchanted_book_for_emeralds, 403, 0, -1, PriceInfo{}, PriceInfo{},
+                      {}};
+}
+
+[[nodiscard]] TradeOffer treasure_map(std::int32_t lo, std::int32_t hi, std::string_view dest) {
+    return TradeOffer{TradeKind::treasure_map_for_emeralds, 395, 0, -1, PriceInfo{lo, hi},
+                      PriceInfo{}, dest};
+}
+
+[[nodiscard]] const std::vector<TradeRow>& trade_rows() {
+    static const std::vector<TradeRow> rows = [] {
+        std::vector<TradeRow> out;
+        const auto add = [&out](std::int32_t profession, std::int32_t career, std::int32_t level,
+                                std::vector<TradeOffer> offers) {
+            out.push_back(TradeRow{profession, career, level, std::move(offers)});
+        };
+        // 0 = farmer：farmer / fisherman / shepherd / fletcher
+        add(0, 1, 1, {emerald_for(296, 18, 22), emerald_for(392, 15, 19), emerald_for(391, 15, 19),
+                      item_for(297, -4, -2)});
+        add(0, 1, 2, {emerald_for(86, 8, 13), item_for(400, -3, -2)});
+        add(0, 1, 3, {emerald_for(103, 7, 12), item_for(260, -7, -5)});
+        add(0, 1, 4, {item_for(357, -10, -6), item_for(354, 1, 1)});
+        add(0, 2, 1, {emerald_for(287, 15, 20), emerald_for(263, 16, 24),
+                      item_and_emerald(349, 6, 6, 350, 6, 6)});
+        add(0, 2, 2, {enchanted_item(346, 7, 8)});
+        add(0, 3, 1, {emerald_for(35, 16, 22), item_for(359, 3, 4)});
+        {
+            std::vector<TradeOffer> wool;
+            wool.reserve(16);
+            for (std::int16_t meta = 0; meta < 16; ++meta) {
+                wool.push_back(item_for(35, 1, 2, meta));
+            }
+            add(0, 3, 2, std::move(wool));
+        }
+        add(0, 4, 1, {emerald_for(287, 15, 20), item_for(262, -12, -8)});
+        add(0, 4, 2, {item_for(261, 2, 3), item_and_emerald(13, 10, 10, 318, 6, 10)});
+        // 1 = librarian：librarian / cartographer
+        add(1, 1, 1, {emerald_for(339, 24, 36), enchanted_book()});
+        add(1, 1, 2, {emerald_for(340, 8, 10), item_for(345, 10, 12), item_for(47, 3, 4)});
+        add(1, 1, 3, {emerald_for(387, 2, 2), item_for(347, 10, 12), item_for(20, -5, -3)});
+        add(1, 1, 4, {enchanted_book()});
+        add(1, 1, 5, {enchanted_book()});
+        add(1, 1, 6, {item_for(421, 20, 22)});
+        add(1, 2, 1, {emerald_for(339, 24, 36)});
+        add(1, 2, 2, {emerald_for(345, 1, 1)});
+        add(1, 2, 3, {item_for(395, 7, 11)});
+        add(1, 2, 4, {treasure_map(12, 20, "Monument"), treasure_map(16, 28, "Mansion")});
+        // 2 = priest：cleric
+        add(2, 1, 1, {emerald_for(367, 36, 40), emerald_for(266, 8, 10)});
+        // EnumDyeColor.BLUE.getDyeDamage() = 4（metadata 是 11）
+        add(2, 1, 2, {item_for(331, -4, -1), item_for(351, -2, -1, 4)});
+        add(2, 1, 3, {item_for(368, 4, 7), item_for(89, -3, -1)});
+        add(2, 1, 4, {item_for(384, 3, 11)});
+        // 3 = smith：armor / weapon / tool
+        add(3, 1, 1, {emerald_for(263, 16, 24), item_for(306, 4, 6)});
+        add(3, 1, 2, {emerald_for(265, 7, 9), item_for(307, 10, 14)});
+        add(3, 1, 3, {emerald_for(264, 3, 4), enchanted_item(311, 16, 19)});
+        add(3, 1, 4, {item_for(305, 5, 7), item_for(304, 9, 11), item_for(303, 5, 7),
+                      item_for(302, 11, 15)});
+        add(3, 2, 1, {emerald_for(263, 16, 24), item_for(258, 6, 8)});
+        add(3, 2, 2, {emerald_for(265, 7, 9), enchanted_item(267, 9, 10)});
+        add(3, 2, 3, {emerald_for(264, 3, 4), enchanted_item(276, 12, 15),
+                      enchanted_item(279, 9, 12)});
+        add(3, 3, 1, {emerald_for(263, 16, 24), enchanted_item(256, 5, 7)});
+        add(3, 3, 2, {emerald_for(265, 7, 9), enchanted_item(257, 9, 11)});
+        add(3, 3, 3, {emerald_for(264, 3, 4), enchanted_item(278, 12, 15)});
+        // 4 = butcher：butcher / leather
+        add(4, 1, 1, {emerald_for(319, 14, 18), emerald_for(365, 14, 18)});
+        add(4, 1, 2, {emerald_for(263, 16, 24), item_for(320, -7, -5), item_for(366, -8, -6)});
+        add(4, 2, 1, {emerald_for(334, 9, 12), item_for(300, 2, 4)});
+        add(4, 2, 2, {enchanted_item(299, 7, 12)});
+        add(4, 2, 3, {item_for(329, 8, 10)});
+        return out;
+    }();
+    return rows;
+}
+
+// ITradeList.addMerchantRecipe：按种类把一条配方写进 buyingList
+void add_merchant_recipe(const TradeOffer& offer, std::vector<MerchantRecipe>& list,
+                         world::gen::JavaRandom& rand,
+                         const VillagerStructureFinder& structure_finder) {
+    constexpr std::int16_t kEmerald = 388;
+    constexpr std::int16_t kEnchantedBook = 403;
+    switch (offer.kind) {
+        case TradeKind::emerald_for_items: {
+            const std::int32_t count = offer.price.get_price(rand);
+            list.push_back(MerchantRecipe{item::ItemStack{offer.item_id, to_count(count), 0}, {},
+                                          item::ItemStack{kEmerald, 1, 0}});
+            break;
+        }
+        case TradeKind::list_item_for_emeralds: {
+            const std::int32_t price = offer.price.get_price(rand);
+            if (price < 0) {
+                list.push_back(MerchantRecipe{item::ItemStack{kEmerald, 1, 0}, {},
+                                              item::ItemStack{offer.item_id, to_count(-price),
+                                                              offer.item_damage}});
+            } else {
+                list.push_back(MerchantRecipe{item::ItemStack{kEmerald, to_count(price), 0}, {},
+                                              item::ItemStack{offer.item_id, 1, offer.item_damage}});
+            }
+            break;
+        }
+        case TradeKind::item_and_emerald_to_item: {
+            const std::int32_t buy_count = offer.price.get_price(rand);
+            const std::int32_t sell_count = offer.selling_price.get_price(rand);
+            list.push_back(MerchantRecipe{item::ItemStack{offer.item_id, to_count(buy_count), 0},
+                                          item::ItemStack{kEmerald, 1, 0},
+                                          item::ItemStack{offer.second_item_id,
+                                                          to_count(sell_count), 0}});
+            break;
+        }
+        case TradeKind::enchanted_item_for_emeralds: {
+            const std::int32_t price = offer.price.get_price(rand);
+            auto stack = item::ItemStack{offer.item_id, 1, 0};
+            // EnchantmentHelper.addRandomEnchantment(random, stack, 5 + random.nextInt(15), false)
+            const auto enchants = item::enchant::build_enchantment_list(
+                rand, offer.item_id, 5 + rand.next_int(15), false);
+            if (!enchants.empty()) {
+                auto extra = std::make_shared<item::ItemExtra>();
+                extra->enchants.reserve(enchants.size());
+                for (const auto& entry : enchants) {
+                    extra->enchants.push_back(item::EnchantedEntry{entry.id, entry.level});
+                }
+                stack.extra = std::move(extra);
+            }
+            list.push_back(
+                MerchantRecipe{item::ItemStack{kEmerald, to_count(price), 0}, {}, std::move(stack)});
+            break;
+        }
+        case TradeKind::enchanted_book_for_emeralds: {
+            // Enchantment.REGISTRY.getRandomObject(random)：按注册表顺序均匀取一个
+            const auto& def = item::enchant::kEnchantments[static_cast<std::size_t>(
+                rand.next_int(static_cast<int>(item::enchant::kEnchantments.size())))];
+            // MathHelper.getInt(random, 1, enchantment.getMaxLevel())
+            const std::int32_t level = rand.next_int(static_cast<int>(def.max_level)) + 1;
+            std::int32_t price = 2 + rand.next_int(5 + level * 10) + 3 * level;
+            if (def.treasure) {
+                price *= 2;
+            }
+            if (price > 64) {
+                price = 64;
+            }
+            auto book = item::ItemStack{kEnchantedBook, 1, 0};
+            auto extra = std::make_shared<item::ItemExtra>();
+            extra->enchants.push_back(
+                item::EnchantedEntry{def.id, static_cast<std::int8_t>(level)});
+            book.extra = std::move(extra);
+            list.push_back(MerchantRecipe{item::ItemStack{340, 1, 0},
+                                          item::ItemStack{kEmerald, to_count(price), 0},
+                                          std::move(book)});
+            break;
+        }
+        case TradeKind::treasure_map_for_emeralds: {
+            // vanilla 先掷价格再 findNearestStructure；找不到结构就不追加配方
+            const std::int32_t price = offer.price.get_price(rand);
+            std::int32_t x = 0;
+            std::int32_t z = 0;
+            if (!structure_finder || !structure_finder(offer.destination, x, z)) {
+                break;
+            }
+            // ItemMap.setupNewMap(world, x, z, (byte)2, true, true)
+            list.push_back(MerchantRecipe{item::ItemStack{kEmerald, to_count(price), 0},
+                                          item::ItemStack{345, 1, 0},
+                                          item::ItemStack{395, 1, 2}});
+            break;
+        }
+    }
+}
+
 }  // namespace
+
+// VillagerRegistry.getCareerCount / getCareerName
+std::int32_t villager_career_count(std::int32_t profession) noexcept {
+    constexpr std::array<std::int32_t, 6> kCareers{4, 2, 1, 3, 2, 1};
+    if (profession < 0 || profession >= static_cast<std::int32_t>(kCareers.size())) {
+        return 0;
+    }
+    return kCareers[static_cast<std::size_t>(profession)];
+}
+
+std::string_view villager_career_name(std::int32_t profession, std::int32_t career_id) noexcept {
+    // 键为 profession * 16 + careerId（原版 VillagerRegistry 的 careerToName 映射）
+    static constexpr std::array<std::pair<std::int32_t, std::string_view>, 13> kNames{{
+        {1, "farmer"},      {2, "fisherman"},  {3, "shepherd"},   {4, "fletcher"},
+        {17, "librarian"},  {18, "cartographer"}, {33, "cleric"},
+        {49, "armorer"},    {50, "weapon_smith"}, {51, "tool_smith"},
+        {65, "butcher"},    {66, "leatherworker"}, {81, "nitwit"},
+    }};
+    const std::int32_t key = profession * 16 + career_id;
+    for (const auto& [candidate, name] : kNames) {
+        if (candidate == key) {
+            return name;
+        }
+    }
+    return {};
+}
+
+std::span<const TradeOffer> villager_trades(std::int32_t profession, std::int32_t career_id,
+                                             std::int32_t career_level) noexcept {
+    for (const auto& row : trade_rows()) {
+        if (row.profession == profession && row.career_id == career_id && row.level == career_level) {
+            return std::span<const TradeOffer>{row.offers};
+        }
+    }
+    return {};
+}
+
+// EntityVillager.populateBuyingList
+void villager_populate_buying_list(VillagerTradeState& state, world::gen::JavaRandom& rand,
+                                   const VillagerStructureFinder& structure_finder) {
+    if (!state.populated) {
+        // 首次：随机 career（1..careerCount）
+        state.career_id = rand.next_int(villager_career_count(state.profession)) + 1;
+        state.career_level = 1;
+    } else if (state.career_level < 4) {
+        ++state.career_level;
+    } else {
+        return;
+    }
+    // 每次只把"当前等级"那一行的配方加进列表（原版按 level 递增追加）
+    state.buying_list.clear();
+    for (std::int32_t level = 1; level <= state.career_level; ++level) {
+        for (const auto& offer : villager_trades(state.profession, state.career_id, level)) {
+            add_merchant_recipe(offer, state.buying_list, rand, structure_finder);
+        }
+    }
+    state.populated = true;
+}
+
+// MerchantRecipeList.canRecipeBeUsed
+MerchantRecipe* villager_can_use_recipe(std::vector<MerchantRecipe>& list,
+                                        const item::ItemStack& stack0,
+                                        const item::ItemStack& stack1, std::int32_t index) {
+    if (index >= 0 && index < static_cast<std::int32_t>(list.size())) {
+        auto& recipe = list[static_cast<std::size_t>(index)];
+        return stacks_exactly_equal(recipe.buy, stack0) &&
+                       (recipe.buy_b.empty() || stacks_exactly_equal(recipe.buy_b, stack1))
+                   ? &recipe
+                   : nullptr;
+    }
+    for (auto& recipe : list) {
+        if (stacks_exactly_equal(recipe.buy, stack0) &&
+            (recipe.buy_b.empty() || stacks_exactly_equal(recipe.buy_b, stack1))) {
+            return &recipe;
+        }
+    }
+    return nullptr;
+}
+
+// EntityVillager.useRecipe
+VillagerTradeResult villager_use_recipe(VillagerTradeState& state, MerchantRecipe& recipe,
+                                        world::gen::JavaRandom& rand) {
+    VillagerTradeResult result;
+    state.wealth += recipe.sell.count;
+    ++recipe.tool_uses;
+    result.experience = 3 + rand.next_int(4);
+    if (recipe.tool_uses >= recipe.max_trade_uses) {
+        result.restock = true;
+    }
+    return result;
+}
+
+// EntityVillager.PriceInfo.getPrice：first >= second 时取 first，
+// 否则 first + nextInt(second - first + 1)
+std::int32_t PriceInfo::get_price(world::gen::JavaRandom& rand) const {
+    if (first >= second) {
+        return first;
+    }
+    return first + rand.next_int(second - first + 1);
+}
 
 void MobManager::spawn_passive(std::size_t count, world::World& world, double center_x,
                                double center_z) {
@@ -358,13 +720,96 @@ void apply_knockback(Mob& mob, double from_x, double from_z, float knockback) {
     }
 }
 
+// EntityShulker.updateArmorModifier：peekTick == 0（合壳）时挂 +20 护甲修正，
+// 开壳时移除。返回本次是否改变了护甲值。
+void MobManager::shulker_update_armor_locked(Mob& mob, std::int32_t peek_tick,
+                                             MobTickResult& result) {
+    const bool covered = peek_tick == 0;
+    if (mob.shulker_covered == covered) {
+        return;
+    }
+    mob.shulker_covered = covered;
+    result.sounds.push_back(MobSound{mob.entity_id, covered ? 391 /* shulker.close */
+                                                            : 392 /* shulker.open */,
+                                     mob.pos.x, mob.pos.y, mob.pos.z});
+}
+
+// EntityShulker 的附着面查找：当前附着面朝外一格若不是普通立方体，
+// 就往六个方向找第一个普通立方体；找不到或背后被挡都要瞬移重找。
+[[nodiscard]] std::optional<std::int8_t> find_attach_face(world::World& world,
+                                                          std::int32_t bx, std::int32_t by,
+                                                          std::int32_t bz,
+                                                          std::int8_t current_face) {
+    const auto is_cube = [&world](std::int32_t x, std::int32_t y, std::int32_t z) {
+        return is_normal_cube(world.block_at(x, y, z));
+    };
+    const auto& off = kFacingOffsets[static_cast<std::size_t>(current_face)];
+    if (is_cube(bx + off[0], by + off[1], bz + off[2])) {
+        return current_face;
+    }
+    for (std::int8_t face = 0; face < 6; ++face) {
+        const auto& candidate = kFacingOffsets[static_cast<std::size_t>(face)];
+        if (is_cube(bx + candidate[0], by + candidate[1], bz + candidate[2])) {
+            return face;
+        }
+    }
+    return std::nullopt;
+}
+
+// EntityShulker.onLivingUpdate + tick 尾部的附着/peek 处理（服务端部分）
+void MobManager::tick_shulker_locked(Mob& mob, world::World& world, MobTickResult& result) {
+    // BlockPos blockpos = getAttachmentPos()（本项目把附着点存成方块坐标）
+    const std::int32_t bx = mob.attach_x;
+    const std::int32_t by = mob.attach_y;
+    const std::int32_t bz = mob.attach_z;
+
+    // 当前附着面朝外不是普通立方体 → 重新找一个；找不到就瞬移
+    if (auto face = find_attach_face(world, bx, by, bz, mob.attach_face)) {
+        mob.attach_face = *face;
+        // 背面被挡（方块贴着另一侧）同样要瞬移
+        const auto& opposite = kFacingOffsets[static_cast<std::size_t>(
+            kFacingOpposite[static_cast<std::size_t>(mob.attach_face)])];
+        if (is_normal_cube(world.block_at(bx + opposite[0], by + opposite[1], bz + opposite[2]))) {
+            mob.shulker_teleport_check = true;
+        }
+    } else {
+        mob.shulker_teleport_check = true;
+    }
+
+    // peekAmount 朝 peekTick * 0.01 每 tick ±0.05 逼近
+    const float target = static_cast<float>(mob.peek_tick) * 0.01f;
+    mob.prev_peek_amount = mob.peek_amount;
+    if (mob.peek_amount > target) {
+        mob.peek_amount = std::clamp(mob.peek_amount - 0.05f, target, 1.0f);
+    } else if (mob.peek_amount < target) {
+        mob.peek_amount = std::clamp(mob.peek_amount + 0.05f, 0.0f, target);
+    }
+    shulker_update_armor_locked(mob, mob.peek_tick, result);
+}
+
 MobHurt MobManager::damage(std::uint32_t id, float amount, double from_x, double from_z,
-                           float knockback, bool from_player) {
+                           float knockback, bool from_player, MobDamageSource source,
+                           std::uint32_t source_entity) {
     std::lock_guard<std::mutex> lock{mutex_};
     for (std::size_t i = 0; i < mobs_.size(); ++i) {
         Mob& mob = mobs_[i];
         if (mob.entity_id != id) {
             continue;
+        }
+        // EntityShulker.attackEntityFrom：关闭状态下免疫箭矢
+        if (mob.type == 69 && source == MobDamageSource::arrow && mob.peek_amount <= 0.0f) {
+            return MobHurt{};
+        }
+        // EntityWitch.applyPotionDamageCalculations：魔法伤害 ×0.15，来源是自己则归零
+        if (mob.type == 66) {
+            if (source == MobDamageSource::magic) {
+                if (source_entity != 0 && source_entity == mob.entity_id) {
+                    return MobHurt{};
+                }
+                amount = static_cast<float>(static_cast<double>(amount) * 0.15);
+            } else if (source_entity != 0 && source_entity == mob.entity_id) {
+                return MobHurt{};
+            }
         }
         MobHurt out;
         out.found = true;
@@ -616,6 +1061,11 @@ MobTickResult MobManager::tick(world::World& world, std::span<const PlayerSnapsh
         }
         const auto species = world::mob_type(mob.type);
         if (!species) {
+            continue;
+        }
+        // 潜影贝：peek 插值 + 附着面校正（不走路，位置钉在附着方块上）
+        if (mob.type == 69) {
+            tick_shulker_locked(mob, world, result);
             continue;
         }
         // 液体检测（travel 的 water/lava 分支开关；判脚下格）

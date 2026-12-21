@@ -217,6 +217,32 @@ void Connection::drain_mailbox() {
             thorns_reflect_ = 0.0f;
             continue;
         }
+        if (msg.level_flag) {
+            // EntityPlayer.addExperienceLevel：等级钳到 [0, 21863]，负值归零
+            experience_level_ = std::clamp(experience_level_ + msg.level_delta, 0, 21863);
+            if (experience_level_ == 0 && msg.level_delta < 0) {
+                experience_ = 0.0f;
+                experience_total_ = 0;
+            }
+            ByteWriter exp;
+            writers::write_set_experience(exp, experience_, experience_level_, experience_total_);
+            send_packet(proto::play_cb::kSetExperience, exp.data());
+            continue;
+        }
+        if (msg.effect_flag) {
+            if (msg.effect_clear) {
+                clear_potion_effects();
+            } else {
+                item::potion::PotionEffect effect;
+                effect.id = msg.effect_id;
+                effect.duration = msg.effect_duration;
+                effect.amplifier = msg.effect_amplifier;
+                effect.ambient = msg.effect_ambient;
+                effect.show_particles = msg.effect_particles;
+                apply_potion_effect(effect);
+            }
+            continue;
+        }
         if (msg.experience > 0) {
             add_experience(msg.experience);
             continue;

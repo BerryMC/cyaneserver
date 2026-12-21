@@ -127,6 +127,29 @@
 
 ---
 
+## 本轮（多 agent 并行）完成
+
+| 子系统 | 文件 | 状态 |
+|---|---|---|
+| 命令补全 | `src/game/command.cpp`（1024 → 4600 行） | 57+ 条原版命令：xp/effect/summon/setblock/fill/tellraw/me/kick/ban/whitelist/worldborder/particle/playsound/stopsound/title/trigger/spreadplayers/replaceitem/entitydata/blockdata/testfor*/clone/compare/stats/debug/locate/function/reload/scoreboard |
+| 耐久 | `item/durability.hpp` | unbreaking、mending、挖方块/攻击/护甲受击消耗、破损处理 |
+| 铁砧 | `item/anvil.hpp` + `connection_anvil.cpp` | 修复/合并/重命名、Too Expensive、MC\|ItemName 改名通道 |
+| 药水 | `item/potion.hpp`（833 行） | MobEffect 全表、PotionType 全表、CustomPotionEffects NBT |
+| 酿造 | `net/brewing_store.hpp` + `connection_brewing.cpp` | 配方表、400 tick 进度、烈焰粉燃料、窗口属性 |
+| 计分板 | `game/scoreboard.hpp/cpp`（1485 行） | objectives/scores/teams/displaySlots、getSortedScores、存档 NBT |
+| 生物 | `mob_types.hpp` / `mob_manager.cpp` | 女巫（投掷药水、魔法减伤 ×0.15）、潜影贝（peek 状态机、关闭免疫箭矢）、村民（职业/交易表） |
+| 刷怪笼 | `world/spawner.hpp` | MobSpawnerBaseLogic 逐行转写（延迟区间、玩家范围、同类上限、落点公式） |
+| ItemStack NBT | `item/item_stack.hpp` + `loot_*` | 通用 NBT 载荷、深度比较、set_nbt 的 mergeNbt |
+| 药水效果下发 | `connection_effect.cpp` | SPacketEntityEffect/RemoveEntityEffect |
+| 经验等级 | `player_hub.hpp` + `/xp <n>L` | 直接增减等级并同步 |
+
+顺带修掉的既有 bug：
+- 命令表漏了 weather/whitelist/worldborder/xp 四条（分派里有、表里没有 → "Unknown command"）
+- `/ti` 补全因新增 `/title` 需要两条；补全参数时 `args.size()-1` 下溢导致 `/kill ` 无候选
+- `resolve_targets` 的"找不到实体"文案写成裸 token，应为 `Entity 'x' cannot be found`
+- `scoreboard players remove` 被误实现成"删除条目"（原版是减分，删除是 `reset`）
+- `std::ranges::stable_sort` 在 ASan 下触发 alloc-dealloc-mismatch，改为"距离→原下标"全序排序
+
 ## 整类未实现（不在上表逐条列）
 
 红石（线/中继器/比较器/活塞）、维度旅行（下界门/末地门）、计分板与 `CommandResultStats`、成就/进度、附魔与药水、`ItemStack` NBT 子系统、光照引擎、约 30 条原版命令（`/gamerule` `/worldborder` `/scoreboard` `/effect` `/xp` `/fill` `/setblock` `/summon` `/tellraw` `/me` `/kick` `/ban` …）、`MapGenRavine`。

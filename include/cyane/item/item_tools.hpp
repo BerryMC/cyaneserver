@@ -227,4 +227,9 @@ struct ToolInfo {
     return total_ticks * 50.0f;
 }
 
+// 锄头（ItemHoe）：290..294 = 木/石/铁/钻石/金。tool_of 不收录它（锄不属于任何挖掘类别）
+[[nodiscard]] constexpr bool is_hoe(std::int16_t item_id) noexcept {
+    return item_id >= 290 && item_id <= 294;
+}
+
 } // namespace cyane::item

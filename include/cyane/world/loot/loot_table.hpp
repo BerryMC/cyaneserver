@@ -517,20 +517,45 @@ namespace detail {
         return function;
     });
 
-    // 依赖未实现子系统（ItemStack NBT / 属性修饰符）：
-    // 注册为 Noop 以免被当成"未知函数"丢弃，同时在加载期告警。
-    for (const auto* tag : {"set_nbt", "set_attributes"}) {
-        registries.add_function(tag, [tag](const core::JsonValue&) -> std::optional<LootFunction> {
-            static std::once_flag warned;
-            std::call_once(warned, [tag] {
-                log::warn("loot: function '{}' needs the missing enchantment/NBT subsystem — no-op",
-                          tag);
-            });
-            LootFunction function;
-            function.kind = LootFunction::Kind::Noop;
+    // set_nbt（vanilla SetNBT.Serializer.deserialize）：
+    //   JsonUtils.getString(object, "tag") → JsonToNBT.getTagFromJson(...)，即 "tag" 是 SNBT 字符串。
+    //   SNBT 非法时 vanilla 抛 JsonSyntaxException（整张表降级），这里记错并丢弃该函数。
+    //   "tag" 写成 JSON 对象/数组是本项目的扩展（detail::json_to_nbt）。
+    registries.add_function("set_nbt", [](const core::JsonValue& json) -> std::optional<LootFunction> {
+        const auto* tag = json.find("tag");
+        if (tag == nullptr) {
+            return std::nullopt;
+        }
+        LootFunction function;
+        function.kind = LootFunction::Kind::SetNbt;
+        if (tag->is_string()) {
+            auto parsed = detail::snbt_to_nbt(tag->as_string());
+            if (!parsed) {
+                log::error("loot: set_nbt has invalid SNBT tag '{}' — function dropped", tag->as_string());
+                return std::nullopt;
+            }
+            function.nbt = std::move(*parsed);
             return function;
+        }
+        auto converted = detail::json_to_nbt(*tag);
+        if (!converted || !converted->is(world::nbt::Tag::compound)) {
+            log::error("loot: set_nbt 'tag' must be an SNBT string or a JSON object — function dropped");
+            return std::nullopt;
+        }
+        function.nbt = std::move(*converted);
+        return function;
+    });
+
+    // set_attributes：AttributeModifier 依赖 SharedAttributes 注册表，尚未实现 → Noop + 加载期告警
+    registries.add_function("set_attributes", [](const core::JsonValue&) -> std::optional<LootFunction> {
+        static std::once_flag warned;
+        std::call_once(warned, [] {
+            log::warn("loot: function 'set_attributes' needs the missing SharedAttributes registry — no-op");
         });
-    }
+        LootFunction function;
+        function.kind = LootFunction::Kind::Noop;
+        return function;
+    });
 
     // furnace_smelt：加载期把配方解析成产物 id（熔炉配方静态，等价于 apply 期查询）
     registries.add_function("furnace_smelt", [smelt](const core::JsonValue&) -> std::optional<LootFunction> {

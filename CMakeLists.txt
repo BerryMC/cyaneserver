@@ -126,6 +126,9 @@ add_library(cyane_net
   src/net/connection_drops.cpp
   src/net/connection_container.cpp
   src/net/connection_furnace.cpp
+  src/net/connection_anvil.cpp
+  src/net/connection_brewing.cpp
+  src/net/connection_effect.cpp
   src/net/connection_enchant.cpp
   src/net/connection_table.cpp
   src/net/connection_mobs.cpp
@@ -144,6 +147,7 @@ add_library(cyane::net ALIAS cyane_net)
 
 add_library(cyane_game
   src/game/command.cpp
+  src/game/scoreboard.cpp
   src/game/command_tab.cpp
   src/game/server.cpp
   src/game/status.cpp
@@ -212,6 +216,12 @@ if(CYANE_BUILD_TESTS)
     tests/test_world.cpp
     tests/test_dragon.cpp
     tests/test_enchant.cpp
+    tests/test_scoreboard.cpp
+    tests/test_command_wiring.cpp
+    tests/test_durability.cpp
+    tests/test_spawner.cpp
+    tests/test_potion.cpp
+    tests/test_item_nbt.cpp
     tests/test_loot.cpp
     tests/test_mobs.cpp
   )

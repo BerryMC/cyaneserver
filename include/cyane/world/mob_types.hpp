@@ -50,6 +50,15 @@ struct MobType {
     std::int32_t talk_interval{80}; // ticks between ambient sound checks
     int xp_value{0};  // 击杀时掉落的经验值（vanilla EntityLiving.getExperiencePoints）
     std::array<MobDrop, 4> drops{};
+    // 特殊 AI 开关（默认沿用通用行为）
+    bool can_despawn{true};      // EntityLiving.canDespawn（EntityGolem/EntityVillager 覆写为 false）
+    bool panics{true};           // 受伤是否触发 EntityAIPanic（村民的 AI 列表里没有 panic）
+    bool immobile{false};        // 潜影贝：onLivingUpdate 清零动量，位置钉在附着方块上
+    bool throws_potions{false};  // 女巫：EntityAIAttackRanged + EntityPotion
+    bool fire_immune{false};     // Entity.isImmuneToFire（潜影贝）
+    bool no_fall_damage{false};  // EntityGolem.fall 是空实现（潜影贝）
+    bool merchant{false};        // 村民：IMerchant 交易表
+    bool xp_from_animal{false};  // EntityAnimal.getExperiencePoints：1 + rand(3)
 };
 
 [[nodiscard]] constexpr std::optional<MobType> mob_type(std::int32_t type) noexcept {
@@ -106,7 +115,8 @@ struct MobType {
                            .death_sound = 353,
                            .talk_interval = 80,
                            .xp_value = 1,
-                           .drops = {{{319, 0, 1, 3}, {}, {}, {}}}};
+                           .drops = {{{319, 0, 1, 3}, {}, {}, {}}},
+                           .xp_from_animal = true};
         case 91:  // 羊
             return MobType{.type = 91, .name = "sheep", .nbt_id = "minecraft:sheep", .width = 0.9f,
                            .height = 1.3f, .health = 8.0f, .speed = 0.23f, .panic_scale = 1.25f,
@@ -114,7 +124,8 @@ struct MobType {
                            .death_sound = 386,
                            .talk_interval = 80,
                            .xp_value = 1,
-                           .drops = {{{423, 0, 1, 2}, {35, 0, 1, 1}, {}, {}}}};
+                           .drops = {{{423, 0, 1, 2}, {35, 0, 1, 1}, {}, {}}},
+                           .xp_from_animal = true};
         case 92:  // 牛
             return MobType{.type = 92, .name = "cow", .nbt_id = "minecraft:cow", .width = 0.9f,
                            .height = 1.4f, .health = 10.0f, .speed = 0.2f, .panic_scale = 2.0f,
@@ -122,7 +133,8 @@ struct MobType {
                            .death_sound = 167,
                            .talk_interval = 80,
                            .xp_value = 1,
-                           .drops = {{{334, 0, 0, 2}, {363, 0, 1, 3}, {}, {}}}};
+                           .drops = {{{334, 0, 0, 2}, {363, 0, 1, 3}, {}, {}}},
+                           .xp_from_animal = true};
         case 63:  // 末影龙（EntityDragon：200 血、16×8、不走地面 AI）
             return MobType{.type = 63, .name = "ender_dragon", .nbt_id = "minecraft:ender_dragon",
                            .width = 16.0f, .height = 8.0f, .health = 200.0f, .speed = 0.0f,
@@ -136,7 +148,39 @@ struct MobType {
                            .death_sound = 162,
                            .talk_interval = 80,
                            .xp_value = 1,
-                           .drops = {{{288, 0, 0, 2}, {365, 0, 1, 1}, {}, {}}}};
+                           .drops = {{{288, 0, 0, 2}, {365, 0, 1, 1}, {}, {}}},
+                           .xp_from_animal = true};
+        case 66:  // 女巫（EntityWitch：26 血；EntityAIAttackRanged(this, 1.0D, 60, 10.0F)）
+            return MobType{.type = 66, .name = "witch", .nbt_id = "minecraft:witch",
+                           .width = 0.6f, .height = 1.95f, .health = 26.0f, .speed = 0.25f,
+                           .attack_damage = 2.0f, .follow_range = 16.0f, .attack_range = 10.0f,
+                           .hostile = true,
+                           .burns_in_daylight = false,
+                           .creature = 0,  // EntityWitch 未覆写 getCreatureAttribute → UNDEFINED
+                           .ambient_sound = 456, .hurt_sound = 459, .death_sound = 457,
+                           .talk_interval = 80,
+                           .xp_value = 5,           // EntityMob 构造器 experienceValue = 5
+                           .throws_potions = true};
+        case 69:  // 潜影贝（EntityShulker：30 血、1×1、附着方块不移动）
+            return MobType{.type = 69, .name = "shulker", .nbt_id = "minecraft:shulker",
+                           .width = 1.0f, .height = 1.0f, .health = 30.0f, .speed = 0.25f,
+                           .follow_range = 16.0f, .attack_range = 20.0f,  // AIAttack：distSq < 400
+                           .hostile = true,
+                           .creature = 0,
+                           .ambient_sound = 390, .hurt_sound = 393, .death_sound = 392,
+                           .talk_interval = 120,  // EntityGolem.getTalkInterval
+                           .xp_value = 5,         // EntityShulker 构造器 experienceValue = 5
+                           .can_despawn = false, .immobile = true, .fire_immune = true,
+                           .no_fall_damage = true};
+        case 120:  // 村民（EntityVillager：20 血、移速 0.5、EntityAIWanderAvoidWater(0.6D)）
+            return MobType{.type = 120, .name = "villager", .nbt_id = "minecraft:villager",
+                           .width = 0.6f, .height = 1.95f, .health = 20.0f, .speed = 0.5f,
+                           .stroll_scale = 0.6f,
+                           .creature = 0,
+                           .ambient_sound = 447, .hurt_sound = 449, .death_sound = 448,
+                           .talk_interval = 80,
+                           .xp_value = 0,  // EntityAgeable 不走 EntityAnimal 的 1+rand(3)
+                           .can_despawn = false, .panics = false, .merchant = true};
         default:
             return std::nullopt;
     }
@@ -171,6 +215,15 @@ struct MobType {
     }
     if (nbt_id == "minecraft:ender_dragon") {
         return 63;
+    }
+    if (nbt_id == "minecraft:witch") {
+        return 66;
+    }
+    if (nbt_id == "minecraft:shulker") {
+        return 69;
+    }
+    if (nbt_id == "minecraft:villager") {
+        return 120;
     }
     return std::nullopt;
 }
