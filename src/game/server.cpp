@@ -94,7 +94,7 @@ std::span<const std::string_view> ServerConfig::known_keys() noexcept {
         "server.max_players", "server.view_distance", "server.tick_rate",
         "server.game_mode", "server.worker_threads", "server.world_dir",
         "server.autosave_interval", "server.player_data_dir", "server.op_file",
-        "server.recipe_dir", "server.structure_dir", "server.loot_table_dir",
+        "server.recipe_dir", "server.structure_dir", "server.loot_table_dir", "server.advancement_dir",
         "server.seed",
         "log.level", "log.file",
     };
@@ -204,6 +204,12 @@ Result<ServerConfig> ServerConfig::from(const Config& config) {
     }
     out.loot_table_dir = std::move(*loot_table_dir);
 
+    auto advancement_dir = string_value(config, "server.advancement_dir", out.advancement_dir);
+    if (!advancement_dir) {
+        return std::unexpected{std::move(advancement_dir.error())};
+    }
+    out.advancement_dir = std::move(*advancement_dir);
+
     auto log_level = string_value(config, "log.level", out.log_level);
     if (!log_level) {
         return std::unexpected{std::move(log_level.error())};
@@ -278,16 +284,6 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         log::info("loaded {} recipes from {}", server->crafting_->size(),
                   server->config_.recipe_dir);
     }
-    server->player_manager_ = std::make_unique<entity::PlayerManager>();
-    context.player_manager = server->player_manager_.get();
-    context.op_manager = server->op_manager_.get();
-    context.crafting = server->crafting_.get();
-    server->hub_ = std::make_unique<net::PlayerHub>();
-    context.hub = server->hub_.get();
-    context.game_rules = &server->world_info_.game_rules;
-    context.difficulty = server->world_info_.difficulty;
-    server->block_ticks_ = std::make_unique<net::BlockTicks>();
-    context.block_ticks = server->block_ticks_.get();
     server->projectiles_ = std::make_unique<net::ProjectileManager>();
     server->item_drops_ = std::make_unique<net::ItemDropManager>();
     context.item_drops = server->item_drops_.get();
@@ -308,6 +304,23 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
         log::info("loaded {} loot tables", loot_loaded);
     }
 
+    server->advancement_manager_ =
+        std::make_unique<game::advancement::AdvancementManager>();
+    const auto advancement_report =
+        server->advancement_manager_->load_directory(server->config_.advancement_dir);
+    if (advancement_report.loaded == 0) {
+        log::warn("no advancements loaded from {}", server->config_.advancement_dir);
+    } else {
+        log::info("loaded {} advancements from {}", advancement_report.loaded,
+                  server->config_.advancement_dir);
+    }
+    for (const auto& error : advancement_report.errors) {
+        log::warn("advancement load: {}", error);
+    }
+    for (const auto& trigger : advancement_report.unknown_triggers) {
+        log::warn("advancement uses unknown trigger {}", trigger);
+    }
+
     server->containers_ = std::make_unique<net::ContainerStore>();
     server->containers_->set_loot_manager(server->loot_tables_);
     context.containers = server->containers_.get();
@@ -323,6 +336,9 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     server->player_data_store_ = std::make_unique<game::PlayerDataStore>();
     server->player_data_store_->set_dir(server->config_.player_data_dir);
     context.player_data_store = server->player_data_store_.get();
+    context.advancement_manager = server->advancement_manager_.get();
+    context.advancement_data_dir =
+        std::filesystem::path{server->config_.world_dir} / "advancements";
     server->player_manager_ = std::make_unique<entity::PlayerManager>();
     context.player_manager = server->player_manager_.get();
     context.op_manager = server->op_manager_.get();

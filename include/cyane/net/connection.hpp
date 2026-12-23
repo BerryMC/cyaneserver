@@ -3,8 +3,10 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <random>
 #include <functional>
+#include <optional>
 #include <utility>
 #include <vector>
 #include <memory>
@@ -43,6 +45,7 @@
 #include "cyane/world/game_rules.hpp"
 #include "cyane/world/world.hpp"
 #include "cyane/game/player_data.hpp"
+#include "cyane/game/advancement.hpp"
 
 namespace cyane {
 class Server;
@@ -113,6 +116,8 @@ struct ConnectionContext {
     std::int32_t spawn_z{0};
     // 玩家数据持久化存储（加载/保存玩家背包、位置、游戏模式）
     game::PlayerDataStore* player_data_store{nullptr};
+    const game::advancement::AdvancementManager* advancement_manager{nullptr};
+    std::filesystem::path advancement_data_dir{"world/advancements"};
     // 主世界 GameRules（keepInventory / doMobLoot / doTileDrops 等）
     const world::GameRules* game_rules{nullptr};
 };
@@ -315,6 +320,11 @@ private:
     // 玩家数据持久化：登录时加载、断开时保存
     void load_player_data();
     void save_player_data();
+    void capture_advancement_inventory_baseline();
+    void trigger_inventory_changed();
+    void trigger_advancements(
+        std::string_view trigger,
+        const game::advancement::detail::EventContext& event);
 
     Socket socket_;
     std::string peer_;
@@ -438,6 +448,10 @@ private:
     // 多人广播：本连接在 hub 中的条目（含收件箱），进入 play 后有效
     std::shared_ptr<PlayerHub::Entry> hub_entry_;
     Uuid uuid_;
+    game::advancement::PlayerAdvancements advancement_progress_;
+    std::array<item::ItemStack, game::advancement::kVanillaPlayerInventorySlotCount>
+        last_advancement_inventory_{};
+    bool has_advancement_inventory_snapshot_{false};
     entity::Position player_pos_{};
     world::World* overworld_world_{nullptr};
     std::int32_t dimension_{0};

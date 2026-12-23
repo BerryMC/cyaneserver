@@ -9,6 +9,50 @@
 
 namespace cyane::net {
 
+namespace {
+
+[[nodiscard]] bool same_inventory_stack(const item::ItemStack& left,
+                                        const item::ItemStack& right) noexcept {
+    if (left.empty() || right.empty()) return left.empty() && right.empty();
+    return left.count == right.count && left.stacks_with(right);
+}
+
+[[nodiscard]] std::array<item::ItemStack, game::advancement::kVanillaPlayerInventorySlotCount>
+advancement_inventory_snapshot(const item::PlayerInventory& inventory) noexcept {
+    std::array<item::ItemStack, game::advancement::kVanillaPlayerInventorySlotCount> snapshot{};
+    std::size_t output = 0;
+    for (std::size_t slot = 9; slot <= 35; ++slot) snapshot[output++] = inventory.slot(slot);
+    for (std::size_t slot = 36; slot <= 44; ++slot) snapshot[output++] = inventory.slot(slot);
+    for (std::size_t slot = 5; slot <= 8; ++slot) snapshot[output++] = inventory.slot(slot);
+    snapshot[output] = inventory.slot(45);
+    return snapshot;
+}
+
+}  // namespace
+
+void Connection::capture_advancement_inventory_baseline() {
+    if (context_.advancement_manager == nullptr) return;
+    last_advancement_inventory_ = advancement_inventory_snapshot(inventory_);
+    has_advancement_inventory_snapshot_ = true;
+}
+
+void Connection::trigger_inventory_changed() {
+    if (context_.advancement_manager == nullptr || state_ != proto::State::play) return;
+
+    const auto snapshot = advancement_inventory_snapshot(inventory_);
+
+    if (has_advancement_inventory_snapshot_ &&
+        std::ranges::equal(snapshot, last_advancement_inventory_, same_inventory_stack)) {
+        return;
+    }
+    last_advancement_inventory_ = snapshot;
+    has_advancement_inventory_snapshot_ = true;
+
+    game::advancement::detail::EventContext event;
+    event.inventory = snapshot;
+    trigger_advancements("minecraft:inventory_changed", event);
+}
+
 bool Connection::handle_play_held_item(ByteSpan payload) {
     // HeldItemChange (0x1A)：short slot（0..8）
     ByteReader reader{payload};
@@ -34,7 +78,9 @@ bool Connection::handle_play_creative_action(ByteSpan payload) {
         return false;
     }
     if (*slot >= 0 && *slot < static_cast<std::int16_t>(item::PlayerInventory::kSlotCount)) {
+        const auto old_item = inventory_.slot(static_cast<std::size_t>(*slot));
         inventory_.set_slot(static_cast<std::size_t>(*slot), *item);
+        if (*slot >= 1 && !same_inventory_stack(old_item, *item)) trigger_inventory_changed();
         // 合成格变动后重新匹配配方
         if (*slot >= 1 && *slot <= 4) {
             refresh_crafting_result();
@@ -110,7 +156,14 @@ bool Connection::handle_play_click_window(ByteSpan payload) {
     // 只处理玩家自身背包 windowId=0；其余窗口本阶段照旧回滚
     item::ItemStack expected_click;
     if (*window_id == 0) {
+        const auto previous_inventory = inventory_.slots();
         expected_click = apply_click(*slot, *button, *mode);
+        for (std::size_t index = 1; index < previous_inventory.size(); ++index) {
+            if (!same_inventory_stack(previous_inventory[index], inventory_.slot(index))) {
+                trigger_inventory_changed();
+                break;
+            }
+        }
     } else if (*window_id == kChestWindowId || *window_id == kFurnaceWindowId ||
                *window_id == kCraftingTableWindowId) {
         // 客户端本地开了窗口、服务端却认为关着（右键未成功开窗等）：点击不会生效，
@@ -327,6 +380,9 @@ void Connection::send_slot(std::int8_t window_id, std::int16_t slot, const item:
     fields.i16(slot);
     item::write_slot(fields, item);
     send_packet(proto::play_cb::kSetSlot, fields.data());
+    if (window_id == 0 && slot >= 5 && slot < static_cast<std::int16_t>(item::PlayerInventory::kSlotCount)) {
+        trigger_inventory_changed();
+    }
 }
 
 void Connection::send_inventory() {
@@ -338,6 +394,8 @@ void Connection::send_inventory() {
         item::write_slot(fields, item);
     }
     send_packet(proto::play_cb::kWindowItems, fields.data());
+    // 整包同步不是原版 sendSlotContents，不触发 inventory_changed，只更新差分基线。
+    capture_advancement_inventory_baseline();
 }
 
 void Connection::resync_open_window() {

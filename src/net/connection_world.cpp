@@ -525,6 +525,14 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
         return true;
     }
     set_block_and_broadcast(tx, ty, tz, state);
+    game::advancement::detail::EventContext placed_event;
+    placed_event.dimension = dimension_;
+    placed_event.block = world::block_id(state);
+    placed_event.x = static_cast<double>(tx);
+    placed_event.y = static_cast<double>(ty);
+    placed_event.z = static_cast<double>(tz);
+    placed_event.placed_item = &held;
+    trigger_advancements("minecraft:placed_block", placed_event);
     // 放下的是箱子/熔炉/小容器：登记对应容器状态
     if (context_.containers != nullptr) {
         const auto placed_id = world::block_id(state);
@@ -852,9 +860,14 @@ bool cyane::net::Connection::travel_through_portal(std::int16_t portal_id) {
         entry = world::gen::portal::place_in_portal(target, rand, tx, player_pos_.y, tz);
     }
 
+    const auto from_dimension = dimension_;
     if (!switch_dimension(target_dim)) {
         return false;
     }
+    game::advancement::detail::EventContext dimension_event;
+    dimension_event.from_dimension = from_dimension;
+    dimension_event.to_dimension = target_dim;
+    trigger_advancements("minecraft:changed_dimension", dimension_event);
     player_pos_.x = static_cast<double>(entry.x) + 0.5;
     player_pos_.y = static_cast<double>(entry.y);
     player_pos_.z = static_cast<double>(entry.z) + 0.5;

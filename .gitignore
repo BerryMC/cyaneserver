@@ -5,6 +5,7 @@ jars/
 
 # 构建产物
 build*/
+!assets/minecraft/advancements/recipes/building_blocks/
 out/
 cmake-build-*/
 compile_commands.json

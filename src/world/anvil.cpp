@@ -386,62 +386,23 @@ Result<Bytes> encode_chunk(ChunkPos pos, const Chunk& chunk, const ChunkEntities
         if (section.empty()) {
             continue;
         }
-        bool all_air = true;
-        for (const auto state : section.states) {
-            if (state != kStateAir) {
-                all_air = false;
-                break;
-            }
-        }
-        if (all_air) {
-            continue;
-        }
+        if (section_all_air(section)) continue;
         Compound fields;
         compound_set(fields, "Y", nbt::make_i8(static_cast<std::int8_t>(sy)));
-        Bytes blocks(kSectionBlockCount);
-        Bytes data(kSectionBlockCount / 2);
-        bool needs_add = false;
-        Bytes add(kSectionBlockCount / 2);
-        // 原版读取端对每个 section 无条件构造光照 NibbleArray（必须 2048 字节）；
-        // 全 0 占位 + LightPopulated 缺省 0，原版加载后自行重算天光
-        Bytes light(kLightArrayBytes, std::byte{0});
-        for (std::size_t index = 0; index < kSectionBlockCount; ++index) {
-            const auto state = section.states[index];
-            const auto id = block_id(state);
-            const auto meta = state_meta(state);
-            blocks[index] = static_cast<std::byte>(id & 0xFF);
-            data[index / 2] |= static_cast<std::byte>(index % 2 == 0 ? meta & 0x0F
-                                                                      : (meta & 0x0F) << 4);
-            if (id > 0xFF) {
-                const auto high = static_cast<std::uint8_t>((id >> 8) & 0x0F);
-                add[index / 2] |= static_cast<std::byte>(index % 2 == 0 ? high : high << 4);
-                needs_add = true;
-            }
+        auto arrays = build_section_arrays(section);
+        // 原版读取端无条件构造光照 NibbleArray（2048 字节）；此阶段写全 0，
+        // LightPopulated=false 会让原版加载后重算天光
+        compound_set(fields, "Blocks", nbt::make_byte_array(std::move(arrays.blocks)));
+        compound_set(fields, "Data", nbt::make_byte_array(std::move(arrays.data)));
+        if (arrays.needs_add) {
+            compound_set(fields, "Add", nbt::make_byte_array(std::move(arrays.add)));
         }
-        compound_set(fields, "Blocks", nbt::make_byte_array(std::move(blocks)));
-        compound_set(fields, "Data", nbt::make_byte_array(std::move(data)));
-        if (needs_add) {
-            compound_set(fields, "Add", nbt::make_byte_array(std::move(add)));
-        }
-        compound_set(fields, "BlockLight", nbt::make_byte_array(light));
-        compound_set(fields, "SkyLight", nbt::make_byte_array(light));
+        compound_set(fields, "BlockLight", nbt::make_byte_array(std::move(arrays.block_light)));
+        compound_set(fields, "SkyLight", nbt::make_byte_array(std::move(arrays.sky_light)));
         section_list.push_back(nbt::make_compound(std::move(fields)));
     }
 
-    List tile_entities;
-    for (const auto& [key, chest] : entities.chests) {
-        tile_entities.push_back(tile_entity(key, kChestEntityId, chest, nullptr));
-    }
-    for (const auto& [key, furnace] : entities.furnaces) {
-        tile_entities.push_back(tile_entity(key, kFurnaceEntityId,
-                                            std::span{&furnace.input, 3}, &furnace));
-    }
-    for (const auto& [key, small] : entities.small_containers) {
-        const std::string_view id = small.kind == kSmallKindHopper     ? kHopperEntityId
-                                    : small.kind == kSmallKindDropper  ? kDropperEntityId
-                                                                       : kDispenserEntityId;
-        tile_entities.push_back(tile_entity(key, id, small.slots, nullptr));
-    }
+    List tile_entities = build_tile_entities(entities);
 
     // 掉落物品实体（原版 Entities 列表，ID=minecraft:item）
     List entity_list;

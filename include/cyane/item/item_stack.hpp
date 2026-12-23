@@ -192,9 +192,6 @@ struct ItemStack {
         if ((a == nullptr) != (b == nullptr)) {
             return false;
         }
-        if (a == nullptr) {
-            return true;
-        }
         if (a->enchants.empty() && b->enchants.empty()) {
             return nbt_deep_equal(a->tag, b->tag);
         }

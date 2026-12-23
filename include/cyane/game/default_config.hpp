@@ -40,6 +40,8 @@ recipe_dir = "assets/minecraft/recipes"
 structure_dir = "assets/minecraft/structures"
 # 战利品表目录（assets/minecraft/loot_tables）
 loot_table_dir = "assets/minecraft/loot_tables"
+# 进度定义目录（assets/minecraft/advancements）
+advancement_dir = "assets/minecraft/advancements"
 # 世界种子（留空为随机，支持数字或文本；已存在的 level.dat 优先使用其内部的 RandomSeed）
 seed = ""
 

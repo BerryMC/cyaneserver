@@ -213,6 +213,10 @@ if(CYANE_BUILD_TESTS)
     tests/test_gen_desert_pyramid.cpp
     tests/test_gen_swamp_hut.cpp
     tests/test_gen_jungle_temple.cpp
+    tests/test_advancement.cpp
+    tests/test_game_rule_effects.cpp
+    tests/test_redstone.cpp
+    tests/test_light.cpp
     tests/test_world.cpp
     tests/test_dragon.cpp
     tests/test_enchant.cpp

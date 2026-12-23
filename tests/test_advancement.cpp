@@ -1,0 +1,292 @@
+#include <filesystem>
+#include <array>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "cyane/game/advancement.hpp"
+#include "test_framework.hpp"
+
+using namespace cyane::game::advancement;
+
+namespace {
+
+std::filesystem::path vanilla_advancement_directory() {
+#ifdef CYANE_FIXTURE_DIR
+    const auto project_assets = std::filesystem::path{CYANE_FIXTURE_DIR}.parent_path().parent_path().parent_path() /
+                                kVanillaAdvancementsDirectory;
+    if (std::filesystem::is_directory(project_assets)) return project_assets;
+#endif
+    auto directory = std::filesystem::current_path();
+    for (int depth = 0; depth < 5 && !directory.empty(); ++depth) {
+        const auto candidate = directory / kVanillaAdvancementsDirectory;
+        if (std::filesystem::is_directory(candidate)) return candidate;
+        const auto parent = directory.parent_path();
+        if (parent == directory) break;
+        directory = parent;
+    }
+    return std::filesystem::path{kVanillaAdvancementsDirectory};
+}
+
+struct VanillaAdvancementFixture {
+    AdvancementManager manager;
+    AdvancementLoadReport report;
+
+    VanillaAdvancementFixture() : report{manager.load_directory(vanilla_advancement_directory())} {}
+};
+
+const VanillaAdvancementFixture& vanilla_advancement_fixture() {
+    static const VanillaAdvancementFixture fixture;
+    return fixture;
+}
+
+CriterionDefinition criterion_from_conditions(std::string trigger, std::string_view json) {
+    const auto value = JsonValue::parse(json);
+    return CriterionDefinition{std::move(trigger), value.value_or(JsonValue::make_object({}))};
+}
+
+}  // namespace
+
+CYANE_TEST(advancement_vanilla_assets_load_and_parse_representative_definitions) {
+    const auto& fixture = vanilla_advancement_fixture();
+    CYANE_CHECK_EQ(fixture.report.loaded, std::size_t{488});
+    CYANE_CHECK_EQ(fixture.manager.size(), std::size_t{488});
+    CYANE_CHECK(fixture.report.errors.empty());
+    CYANE_CHECK(fixture.report.unknown_triggers.empty());
+
+    const auto* story_root = fixture.manager.find("minecraft:story/root");
+    CYANE_CHECK(story_root != nullptr);
+    if (story_root != nullptr) {
+        CYANE_CHECK(!story_root->parent.has_value());
+        CYANE_CHECK(story_root->display.has_value());
+        CYANE_CHECK_EQ(story_root->display->icon.item, std::string{"minecraft:grass"});
+        CYANE_CHECK_EQ(story_root->display->background.value_or(""),
+                       std::string{"minecraft:textures/gui/advancements/backgrounds/stone.png"});
+        CYANE_CHECK(!story_root->display->show_toast);
+        CYANE_CHECK(!story_root->display->announce_to_chat);
+        CYANE_CHECK_EQ(story_root->criteria.at("crafting_table").trigger,
+                       std::string{"minecraft:inventory_changed"});
+    }
+
+    const auto* nether_root = fixture.manager.find("minecraft:nether/root");
+    const auto* dragon = fixture.manager.find("minecraft:end/kill_dragon");
+    const auto* husbandry_root = fixture.manager.find("minecraft:husbandry/root");
+    const auto* bred_all_animals = fixture.manager.find("minecraft:husbandry/bred_all_animals");
+    CYANE_CHECK(nether_root != nullptr && nether_root->display.has_value());
+    CYANE_CHECK(dragon != nullptr && dragon->parent == std::optional<std::string>{"minecraft:end/root"});
+    CYANE_CHECK(husbandry_root != nullptr && husbandry_root->display.has_value());
+    CYANE_CHECK(bred_all_animals != nullptr);
+    if (bred_all_animals != nullptr && bred_all_animals->display.has_value()) {
+        CYANE_CHECK_EQ(bred_all_animals->display->frame, FrameType::Challenge);
+        CYANE_CHECK_EQ(bred_all_animals->rewards.experience, 100);
+    }
+}
+
+CYANE_TEST(advancement_requirements_apply_vanilla_or_within_and_between_groups) {
+    const auto parsed = parse_definition_json(
+        "minecraft:test/requirements",
+        R"({"criteria":{"a":{"trigger":"minecraft:impossible"},"b":{"trigger":"minecraft:tick"},"c":{"trigger":"minecraft:location"}},"requirements":[["a","b"],["c"]]})");
+    CYANE_CHECK(parsed);
+    if (!parsed) return;
+
+    AdvancementProgress progress;
+    progress.update(*parsed.definition);
+    CYANE_CHECK(!progress.is_done());
+    CYANE_CHECK_EQ(progress.completed_requirement_count(), std::size_t{0});
+    CYANE_CHECK(progress.grant_criterion("b", "2017-09-18 12:00:00 +0000"));
+    CYANE_CHECK(progress.grant_criterion("c", "2017-09-18 12:00:01 +0000"));
+    CYANE_CHECK(progress.is_done());
+    CYANE_CHECK_EQ(progress.completed_requirement_count(), std::size_t{2});
+    CYANE_CHECK_EQ(progress.percent(), 1.0F);
+    CYANE_CHECK(!progress.grant_criterion("b", "2017-09-18 12:00:02 +0000"));
+    CYANE_CHECK(!progress.grant_criterion("missing", "2017-09-18 12:00:02 +0000"));
+    CYANE_CHECK(progress.revoke_criterion("b"));
+    CYANE_CHECK(!progress.is_done());
+
+    const auto default_requirements = parse_definition_json(
+        "minecraft:test/default_requirements",
+        R"({"criteria":{"first":{"trigger":"minecraft:tick"},"second":{"trigger":"minecraft:tick"}}})");
+    CYANE_CHECK(default_requirements);
+    if (!default_requirements) return;
+    CYANE_CHECK_EQ(default_requirements.definition->requirements.size(), std::size_t{2});
+    AdvancementProgress all_required;
+    all_required.update(*default_requirements.definition);
+    CYANE_CHECK(all_required.grant_criterion("first", "2017-09-18 12:00:00 +0000"));
+    CYANE_CHECK(!all_required.is_done());
+    CYANE_CHECK(all_required.grant_criterion("second", "2017-09-18 12:00:01 +0000"));
+    CYANE_CHECK(all_required.is_done());
+}
+
+CYANE_TEST(advancement_unknown_triggers_are_rejected_and_reported) {
+    const auto parsed = parse_definition_json(
+        "minecraft:test/unknown_trigger",
+        R"({"criteria":{"x":{"trigger":"minecraft:made_up_trigger"}}})");
+    CYANE_CHECK(!parsed);
+    CYANE_CHECK_EQ(parsed.unknown_trigger, std::string{"minecraft:made_up_trigger"});
+    CYANE_CHECK(is_vanilla_trigger("impossible"));
+    CYANE_CHECK(is_vanilla_trigger("minecraft:inventory_changed"));
+    CYANE_CHECK(is_vanilla_trigger("minecraft:nether_travel"));
+    CYANE_CHECK(!is_vanilla_trigger("minecraft:made_up_trigger"));
+}
+
+CYANE_TEST(advancement_player_progress_persists_in_vanilla_json_shape) {
+    const auto& fixture = vanilla_advancement_fixture();
+    CYANE_CHECK_EQ(fixture.report.loaded, std::size_t{488});
+    const auto* definition = fixture.manager.find("minecraft:story/root");
+    CYANE_CHECK(definition != nullptr);
+    if (definition == nullptr) return;
+
+    PlayerAdvancements player;
+    CYANE_CHECK(player.grant_criterion(*definition, "crafting_table", "2017-09-18 12:00:00 +0000"));
+    CYANE_CHECK(!player.grant_criterion(*definition, "crafting_table", "2017-09-18 12:00:01 +0000"));
+    const auto saved = player.to_json();
+    CYANE_CHECK(saved.find("\"minecraft:story/root\"") != std::string::npos);
+    CYANE_CHECK(saved.find("\"criteria\"") != std::string::npos);
+    CYANE_CHECK(saved.find("\"done\": true") != std::string::npos);
+
+    PlayerAdvancements loaded;
+    std::string error;
+    CYANE_CHECK(loaded.load_json(saved, fixture.manager, &error));
+    CYANE_CHECK(error.empty());
+    const auto* progress = loaded.find_progress("minecraft:story/root");
+    CYANE_CHECK(progress != nullptr);
+    if (progress != nullptr) {
+        CYANE_CHECK(progress->is_done());
+        CYANE_CHECK(progress->is_obtained("crafting_table"));
+        CYANE_CHECK_EQ(progress->criteria().at("crafting_table").value(),
+                       std::string{"2017-09-18 12:00:00 +0000"});
+    }
+
+    std::vector<std::string> ignored;
+    CYANE_CHECK(loaded.load_json(
+        R"({"minecraft:story/root":{"criteria":{"crafting_table":"2017-09-18 12:00:00 +0000"},"done":true},"minecraft:removed/old":{"criteria":{},"done":false}})",
+        fixture.manager, &error, &ignored));
+    CYANE_CHECK_EQ(ignored.size(), std::size_t{1});
+    if (!ignored.empty()) CYANE_CHECK_EQ(ignored.front(), std::string{"minecraft:removed/old"});
+}
+
+CYANE_TEST(advancement_registry_contains_the_exact_vanilla_trigger_set) {
+    CYANE_CHECK_EQ(kVanillaTriggerIds.size(), std::size_t{28});
+    for (const auto id : kVanillaTriggerIds) {
+        CYANE_CHECK(is_vanilla_trigger(id));
+    }
+}
+
+CYANE_TEST(advancement_partial_progress_text_and_percent_match_requirements) {
+    const auto parsed = parse_definition_json(
+        "minecraft:test/progress",
+        R"({"criteria":{"a":{"trigger":"minecraft:tick"},"b":{"trigger":"minecraft:tick"},"c":{"trigger":"minecraft:tick"}},"requirements":[["a","b"],["c"]]})");
+    CYANE_CHECK(parsed);
+    if (!parsed) return;
+
+    AdvancementProgress progress;
+    progress.update(*parsed.definition);
+    CYANE_CHECK_EQ(progress.percent(), 0.0F);
+    CYANE_CHECK_EQ(progress.progress_text().value_or(""), std::string{"0/2"});
+    CYANE_CHECK(progress.grant_criterion("b", "2017-09-18 12:00:00 +0000"));
+    CYANE_CHECK_EQ(progress.percent(), 0.5F);
+    CYANE_CHECK_EQ(progress.progress_text().value_or(""), std::string{"1/2"});
+    CYANE_CHECK(progress.grant_criterion("c", "2017-09-18 12:00:01 +0000"));
+    CYANE_CHECK_EQ(progress.percent(), 1.0F);
+}
+
+CYANE_TEST(advancement_inventory_matcher_uses_vanilla_41_slots_and_predicates) {
+    using cyane::item::ItemStack;
+    std::array<ItemStack, kVanillaPlayerInventorySlotCount> inventory{};
+    inventory[0] = ItemStack{265, 1, 0};
+
+    detail::EventContext event;
+    event.inventory = inventory;
+    const auto slots = criterion_from_conditions(
+        "minecraft:inventory_changed",
+        R"({"slots":{"occupied":{"min":1},"empty":{"min":40}}})");
+    CYANE_CHECK(detail::trigger_matches(slots, event));
+
+    std::array<ItemStack, 46> window_slots{};
+    auto invalid_size_event = event;
+    invalid_size_event.inventory = window_slots;
+    CYANE_CHECK(!detail::trigger_matches(slots, invalid_size_event));
+
+    std::array<ItemStack, kVanillaPlayerInventorySlotCount> empty_inventory{};
+    auto empty_event = event;
+    empty_event.inventory = empty_inventory;
+    const auto exact_slots = criterion_from_conditions(
+        "minecraft:inventory_changed",
+        R"({"slots":{"occupied":0,"empty":41}})");
+    CYANE_CHECK(detail::trigger_matches(exact_slots, empty_event));
+    const auto any_item = criterion_from_conditions(
+        "minecraft:inventory_changed", R"({"items":[{}]})");
+    CYANE_CHECK(!detail::trigger_matches(any_item, empty_event));
+
+    const auto full_slots = criterion_from_conditions(
+        "minecraft:inventory_changed", R"({"slots":{"full":{"min":0}}})");
+    CYANE_CHECK(!detail::trigger_matches(full_slots, event));
+
+    const auto multiple_predicates = criterion_from_conditions(
+        "minecraft:inventory_changed",
+        R"({"items":[{"item":"minecraft:iron_ingot","count":{"min":1}},{"item":"minecraft:iron_ingot","count":1}]})");
+    std::array<ItemStack, kVanillaPlayerInventorySlotCount> one_ingot{};
+    one_ingot[20] = ItemStack{265, 1, 0};
+    auto ingot_event = event;
+    ingot_event.inventory = one_ingot;
+    CYANE_CHECK(detail::trigger_matches(multiple_predicates, ingot_event));
+
+    const auto enchantment_predicate = criterion_from_conditions(
+        "minecraft:inventory_changed",
+        R"({"items":[{"item":"minecraft:iron_ingot","enchantments":[]}]})");
+    CYANE_CHECK(!detail::trigger_matches(enchantment_predicate, ingot_event));
+    const auto unsupported_count = criterion_from_conditions(
+        "minecraft:inventory_changed",
+        R"({"items":[{"item":"minecraft:iron_ingot","count":{"min":1,"exact":1}}]})");
+    CYANE_CHECK(!detail::trigger_matches(unsupported_count, ingot_event));
+    const auto nbt_predicate = criterion_from_conditions(
+        "minecraft:inventory_changed",
+        R"({"items":[{"item":"minecraft:iron_ingot","nbt":{"foo":1}}]})");
+    CYANE_CHECK(!detail::trigger_matches(nbt_predicate, ingot_event));
+}
+
+CYANE_TEST(advancement_placed_block_matcher_fails_closed_and_checks_position) {
+    using cyane::item::ItemStack;
+    detail::EventContext event;
+    event.dimension = 0;
+    event.block = 59;
+    event.x = 4;
+    event.y = 64;
+    event.z = -2;
+    const ItemStack seed_stack{295, 1, 0};
+    event.placed_item = &seed_stack;
+
+    const auto placed = criterion_from_conditions(
+        "minecraft:placed_block",
+        R"({"block":"minecraft:wheat","item":{"item":"minecraft:wheat_seeds","count":1},"location":{"dimension":"overworld","position":{"x":{"min":4,"max":4},"y":{"min":64},"z":-2}}})");
+    CYANE_CHECK(detail::trigger_matches(placed, event));
+
+    auto outside = event;
+    outside.x = 5;
+    CYANE_CHECK(!detail::trigger_matches(placed, outside));
+
+    const auto state_condition = criterion_from_conditions(
+        "minecraft:placed_block", R"({"block":"minecraft:wheat","state":{"age":"0"}})");
+    CYANE_CHECK(!detail::trigger_matches(state_condition, event));
+    const auto biome_condition = criterion_from_conditions(
+        "minecraft:placed_block", R"({"block":"minecraft:wheat","location":{"biome":"minecraft:plains"}})");
+    CYANE_CHECK(!detail::trigger_matches(biome_condition, event));
+}
+
+CYANE_TEST(advancement_dimension_and_recipe_matchers_reject_unknown_values) {
+    detail::EventContext event;
+    event.from_dimension = 0;
+    event.to_dimension = -1;
+    const auto changed = criterion_from_conditions(
+        "minecraft:changed_dimension", R"({"from":"overworld","to":"the_nether"})");
+    CYANE_CHECK(detail::trigger_matches(changed, event));
+    event.to_dimension = 8;
+    CYANE_CHECK(!detail::trigger_matches(changed, event));
+
+    event.recipe = "wooden_pickaxe";
+    const auto recipe = criterion_from_conditions(
+        "minecraft:recipe_unlocked", R"({"recipe":"minecraft:wooden_pickaxe"})");
+    CYANE_CHECK(detail::trigger_matches(recipe, event));
+    event.recipe = "minecraft:unknown_recipe";
+    CYANE_CHECK(!detail::trigger_matches(recipe, event));
+}

@@ -439,6 +439,7 @@ CYANE_TEST(default_server_toml_parses_and_matches_server_config_defaults) {
     CYANE_CHECK_EQ(server->view_distance, 8);
     CYANE_CHECK_EQ(server->world_dir, std::string("world"));
     CYANE_CHECK_EQ(server->op_file, std::string("config/ops.json"));
+    CYANE_CHECK_EQ(server->advancement_dir, std::string("assets/minecraft/advancements"));
 }
 
 CYANE_TEST(default_config_only_uses_keys_the_server_reads) {
@@ -471,5 +472,6 @@ CYANE_TEST(default_config_only_uses_keys_the_server_reads) {
     CYANE_CHECK_EQ(server->log_file, std::string("logs/latest.log"));
     CYANE_CHECK_EQ(server->autosave_interval, 300);
     CYANE_CHECK_EQ(server->player_data_dir, std::string("world/playerdata"));
+    CYANE_CHECK_EQ(server->advancement_dir, std::string("assets/minecraft/advancements"));
     CYANE_CHECK_EQ(server->game_mode, std::string("creative"));
 }

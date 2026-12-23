@@ -28,6 +28,7 @@
 #include "cyane/net/net_service.hpp"
 #include "cyane/world/boss_info.hpp"
 #include "cyane/game/scoreboard.hpp"
+#include "cyane/game/advancement.hpp"
 #include "cyane/world/loot/loot_table.hpp"
 #include "cyane/world/dragon.hpp"
 #include "cyane/world/end_spikes.hpp"
@@ -58,6 +59,7 @@ struct ServerConfig {
     // 结构模板目录（assets/minecraft/structures 下的 NBT）
     std::string structure_dir{"assets/minecraft/structures"};
     std::string loot_table_dir{"assets/minecraft/loot_tables"};
+    std::string advancement_dir{"assets/minecraft/advancements"};
     std::string player_data_dir{"world/playerdata"};  // 原版布局：<world>/playerdata/<uuid>.dat
     int autosave_interval{300};  // 秒；0 = 关闭
     std::string seed{""};  // 种子：支持数字或文本；留空首启时随机，已存在则以 level.dat 为准
@@ -84,6 +86,9 @@ public:
     [[nodiscard]] const net::NetService& network() const noexcept { return *network_; }
     [[nodiscard]] const game::ServerStatus& status() const noexcept { return *status_; }
     [[nodiscard]] std::int64_t seed() const noexcept { return seed_; }
+    [[nodiscard]] const game::advancement::AdvancementManager* advancement_manager() const noexcept {
+        return advancement_manager_.get();
+    }
 
     // 控制台命令支持
     [[nodiscard]] double current_tps() const noexcept { return stats_.tps(); }
@@ -239,6 +244,7 @@ private:
     TickStats stats_;
     std::atomic<bool> running_{true};
     std::unique_ptr<game::PlayerDataStore> player_data_store_;
+    std::unique_ptr<game::advancement::AdvancementManager> advancement_manager_;
     std::uint64_t ticks_since_save_{0};
     std::atomic<bool> save_pending_{false};
     std::chrono::steady_clock::time_point last_save_time_{std::chrono::steady_clock::now()};
