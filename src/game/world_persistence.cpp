@@ -267,6 +267,7 @@ bool WorldPersistence::needs_save() const {
 }
 
 Result<std::size_t> WorldPersistence::save() {
+    world_.flush_light();
     if (save_handler_ != nullptr) {
         if (auto checked = save_handler_->check_session_lock(); !checked) {
             return std::unexpected{std::move(checked.error())};

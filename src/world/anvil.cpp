@@ -298,6 +298,18 @@ struct SectionArrays {
             out.needs_add = true;
         }
     }
+    if (section.block_light.size() == kLightArrayBytes) {
+        out.block_light.resize(kLightArrayBytes);
+        for (std::size_t i = 0; i < kLightArrayBytes; ++i) {
+            out.block_light[i] = static_cast<std::byte>(section.block_light[i]);
+        }
+    }
+    if (section.sky_light.size() == kLightArrayBytes) {
+        out.sky_light.resize(kLightArrayBytes);
+        for (std::size_t i = 0; i < kLightArrayBytes; ++i) {
+            out.sky_light[i] = static_cast<std::byte>(section.sky_light[i]);
+        }
+    }
     return out;
 }
 
@@ -310,54 +322,10 @@ struct SectionArrays {
     return true;
 }
 
-// 原版方块光照不透明度（Block.getLightOpacity）：只用于还原 HeightMap。
-// 空气/玻璃/火把/花草为 0，树叶 1，水 3，其余按 15 处理（与原版默认 255 截断到 15 等价）。
-[[nodiscard]] int light_opacity(std::uint16_t state) noexcept {
-    const auto id = block_id(state);
-    switch (id) {
-        case 0:    // air
-        case 20:   // glass
-        case 50:   // torch
-        case 51:   // fire
-        case 37:   // dandelion
-        case 38:   // poppy
-        case 31:   // tall grass
-        case 32:   // dead bush
-        case 39:   // brown mushroom
-        case 40:   // red mushroom
-        case 78:   // snow layer
-        case 111:  // water lily
-        case 175:  // double plant
-        case 106:  // vine
-            return 0;
-        case 18:   // leaves
-            return 1;
-        case 8:    // flowing water
-        case 9:    // water
-        case 10:   // flowing lava
-        case 11:   // lava
-            return 3;
-        default:
-            return 15;
-    }
-}
-
 // 原版 Chunk.generateSkylightMap 的 HeightMap：每列最高的不透光方块 y+1
 [[nodiscard]] std::vector<std::int32_t> build_height_map(const Chunk& chunk) {
-    std::vector<std::int32_t> height_map(256, 0);
-    for (std::size_t x = 0; x < kChunkSizeX; ++x) {
-        for (std::size_t z = 0; z < kChunkSizeZ; ++z) {
-            std::int32_t height = 0;
-            for (int y = kChunkSizeY - 1; y >= 0; --y) {
-                if (light_opacity(chunk.block_at(x, y, z)) > 0) {
-                    height = y + 1;
-                    break;
-                }
-            }
-            height_map[z * kChunkSizeX + x] = height;
-        }
-    }
-    return height_map;
+    const auto map = chunk.height_map();
+    return {map.begin(), map.end()};
 }
 
 [[nodiscard]] List build_tile_entities(const ChunkEntities& entities) {
@@ -390,8 +358,6 @@ Result<Bytes> encode_chunk(ChunkPos pos, const Chunk& chunk, const ChunkEntities
         Compound fields;
         compound_set(fields, "Y", nbt::make_i8(static_cast<std::int8_t>(sy)));
         auto arrays = build_section_arrays(section);
-        // 原版读取端无条件构造光照 NibbleArray（2048 字节）；此阶段写全 0，
-        // LightPopulated=false 会让原版加载后重算天光
         compound_set(fields, "Blocks", nbt::make_byte_array(std::move(arrays.blocks)));
         compound_set(fields, "Data", nbt::make_byte_array(std::move(arrays.data)));
         if (arrays.needs_add) {
@@ -419,10 +385,7 @@ Result<Bytes> encode_chunk(ChunkPos pos, const Chunk& chunk, const ChunkEntities
     compound_set(level, "LastUpdate", nbt::make_i64(0));
     compound_set(level, "InhabitedTime", nbt::make_i64(0));
     compound_set(level, "TerrainPopulated", nbt::make_i8(1));
-    // LightPopulated 必须为 false：cyane 不实现光照引擎，SkyLight 只能写全 0，
-    // 而原版 Chunk.onTick 只在 `!isLightPopulated && isTerrainPopulated` 时才
-    // checkLight()。写成 true 会让 Spigot/vanilla 把整区块当成已照亮且永不重算 → 全黑。
-    compound_set(level, "LightPopulated", nbt::make_i8(0));
+    compound_set(level, "LightPopulated", nbt::make_i8(chunk.light_populated() ? 1 : 0));
     // HeightMap / Biomes：Spigot 与 vanilla 读档都依赖（缺失时服务端报
     // "Could not set level chunk heightmap, array length is 0 instead of 256"）
     compound_set(level, "HeightMap", nbt::make_int_array(build_height_map(chunk)));
@@ -514,7 +477,7 @@ Result<Bytes> encode_chunk_merged(ChunkPos pos, const Chunk& chunk, const ChunkE
 
     // 旧档（cyane 早期版本或对旧档打补丁）补齐原版必需的 Level 字段，
     // 否则 Spigot/vanilla 读档会报 "Could not set level chunk heightmap, array length is 0 instead of 256"
-    if (level->find("HeightMap") == nullptr) {
+    if (level->find("HeightMap") == nullptr || chunk.light_populated()) {
         level->set("HeightMap", nbt::make_int_array(build_height_map(chunk)));
     }
     if (level->find("Biomes") == nullptr) {
@@ -524,14 +487,12 @@ Result<Bytes> encode_chunk_merged(ChunkPos pos, const Chunk& chunk, const ChunkE
         level->set("Biomes", nbt::make_byte_array(std::move(biome_bytes)));
     }
     if (level->find("TerrainPopulated") == nullptr) level->set("TerrainPopulated", nbt::make_i8(1));
-    // 本函数会覆写方块数据，光源需重算：强制 LightPopulated=false 让原版 checkLight()
-    // （原版 Chunk.setBlockState 会 relightBlock，cyane 无光照引擎，只能交回原版）
-    level->set("LightPopulated", nbt::make_i8(0));
+    level->set("LightPopulated", nbt::make_i8(chunk.light_populated() ? 1 : 0));
     if (level->find("InhabitedTime") == nullptr) level->set("InhabitedTime", nbt::make_i64(0));
     if (level->find("TileTicks") == nullptr) level->set("TileTicks", nbt::make_list({}));
     if (level->find("Structures") == nullptr) level->set("Structures", nbt::make_compound({}));
 
-    // 逐 section 覆盖 Blocks/Data/Add，保留光照等字段
+    // 逐 section 覆盖方块字段；内存光照有效时同步覆盖光照
     if (auto* sections = level->find_mut("Sections"); sections != nullptr) {
         if (auto* list = std::get_if<List>(&sections->data); list != nullptr) {
             std::vector<bool> patched(kSectionCount, false);
@@ -553,6 +514,11 @@ Result<Bytes> encode_chunk_merged(ChunkPos pos, const Chunk& chunk, const ChunkE
                     section.set("Add", nbt::make_byte_array(
                                            Bytes(kSectionBlockCount / 2, std::byte{0})));
                 }
+                if (chunk.light_populated()) {
+                    section.set("BlockLight",
+                                nbt::make_byte_array(std::move(arrays.block_light)));
+                    section.set("SkyLight", nbt::make_byte_array(std::move(arrays.sky_light)));
+                }
                 patched[static_cast<std::size_t>(*y)] = true;
             }
             // 模型有而源档缺失的非空 section：追加
@@ -570,7 +536,6 @@ Result<Bytes> encode_chunk_merged(ChunkPos pos, const Chunk& chunk, const ChunkE
                 if (arrays.needs_add) {
                     compound_set(fields, "Add", nbt::make_byte_array(std::move(arrays.add)));
                 }
-                // 原版读取端无条件构造光照 NibbleArray：新增 section 必须带全 0 占位
                 compound_set(fields, "BlockLight", nbt::make_byte_array(std::move(arrays.block_light)));
                 compound_set(fields, "SkyLight", nbt::make_byte_array(std::move(arrays.sky_light)));
                 list->push_back(nbt::make_compound(std::move(fields)));
@@ -668,10 +633,46 @@ Result<DecodedChunk> decode_chunk(ByteSpan nbt_bytes) {
                     }
                     loaded.states[index] = static_cast<std::uint16_t>((id << 4) | meta);
                 }
+                if (const Value* block_light = section.find("BlockLight"); block_light != nullptr) {
+                    if (const auto* bytes = block_light->get_if<Bytes>();
+                        bytes != nullptr && bytes->size() == kLightArrayBytes) {
+                        loaded.block_light.resize(kLightArrayBytes);
+                        for (std::size_t i = 0; i < kLightArrayBytes; ++i) {
+                            loaded.block_light[i] = std::to_integer<std::uint8_t>((*bytes)[i]);
+                        }
+                    }
+                }
+                if (const Value* sky_light = section.find("SkyLight"); sky_light != nullptr) {
+                    if (const auto* bytes = sky_light->get_if<Bytes>();
+                        bytes != nullptr && bytes->size() == kLightArrayBytes) {
+                        loaded.sky_light.resize(kLightArrayBytes);
+                        for (std::size_t i = 0; i < kLightArrayBytes; ++i) {
+                            loaded.sky_light[i] = std::to_integer<std::uint8_t>((*bytes)[i]);
+                        }
+                    }
+                }
                 out.chunk.set_section(static_cast<std::size_t>(*y), std::move(loaded));
             }
         }
     }
+
+    const auto light_populated = level->find("LightPopulated")
+                                     ? level->find("LightPopulated")->scalar()
+                                     : std::nullopt;
+    bool light_complete = light_populated && *light_populated != 0;
+    if (light_complete) {
+        for (const auto& section : out.chunk.sections()) {
+            if (section.empty()) {
+                continue;
+            }
+            if (section.block_light.size() != kLightArrayBytes ||
+                section.sky_light.size() != kLightArrayBytes) {
+                light_complete = false;
+                break;
+            }
+        }
+    }
+    out.chunk.set_light_populated(light_complete);
 
     if (const Value* entities = level->find("TileEntities"); entities != nullptr) {
         if (const auto* list = entities->get_if<List>(); list != nullptr) {

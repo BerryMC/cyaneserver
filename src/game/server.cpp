@@ -720,6 +720,16 @@ void Server::set_difficulty(world::EnumDifficulty difficulty) {
 }
 
 void Server::tick() {
+    // 光照增量队列：单次方块更新的重算预算用尽后，后续 tick 继续排空
+    if (world_ != nullptr) {
+        world_->tick_light();
+    }
+    if (nether_world_ != nullptr) {
+        nether_world_->tick_light();
+    }
+    if (end_world_ != nullptr) {
+        end_world_->tick_light();
+    }
     // 延迟方块更新（按钮回弹）：到期清位并广播，与按下者是否在线无关
     if (block_ticks_ != nullptr && world_ != nullptr && hub_ != nullptr) {
         block_ticks_->tick(now_ms(), *world_, *hub_, config_.view_distance);

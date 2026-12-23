@@ -13,7 +13,7 @@ cmake --build build -j
 ./build/cyane
 ```
 
-单元测试（207 项）：`cmake --build build -j2 && ./build/cyane_tests`
+单元测试（569 项）：`cmake --build build -j4 && ./build/cyane_tests`
 
 ## 目标
 
@@ -103,19 +103,30 @@ C++23（clang）· CMake 3.25+ · lld · zlib-ng · OpenSSL · liburing · 内�
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCYANE_LTO=OFF
-cmake --build build -j2
+cmake --build build -j4
 ./build/cyane_tests
 ```
 
-构建速度默认已开三样（都能用选项关掉）：
+构建速度默认已开四样（都能用选项关掉）：
 
 | 机制 | 说明 | 关闭方式 |
 |---|---|---|
 | ccache | 编译结果缓存，切换分支/重复编译几乎全命中 | `CYANE_NO_CCACHE=1` 环境变量 |
 | lld | 链接器，比 BFD ld 快数倍 | `-DCYANE_FAST_LINK=OFF` |
 | `-g1` | 只保留行号调试信息，编译与链接都更快 | `-DCYANE_FULL_DEBUG=ON` |
+| PCH | 预编译 net/game/测试共用头，整库重建约快 2 倍 | `-DCYANE_PCH=OFF` |
 
 另外建议装 `ninja` 后改用 `-G Ninja`，比 Make 并行调度更高效。
+
+迭代时尽量只跑相关用例，避免每次等待全部 569 项：
+
+```bash
+CYANE_TEST_FILTER=light ./build/cyane_tests       # 名字包含 light 的用例
+CYANE_TEST_FILTER=server_runs ./build/cyane_tests # 单个用例
+```
+
+高频修改尽量落在 `.cpp`；`world.hpp`、`connection.hpp` 这类高扇出头文件会触发
+net/game/测试的大量重编（光照引擎已从头文件中拆出，改 `light_engine.hpp` 只重编 3 个文件）。
 
 **发布构建**：`-DCMAKE_BUILD_TYPE=Release -DCYANE_LTO=ON`。LTO 在开发期关闭，
 因为它会显著拖慢每次链接。

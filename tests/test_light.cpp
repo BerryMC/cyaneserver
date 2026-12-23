@@ -37,7 +37,7 @@ struct FakeWorld {
         return iter == values.end() ? 0 : iter->second;
     }
 
-    void set_light(LightType type, LightPos pos, std::uint8_t value) {
+    bool set_light(LightType type, LightPos pos, std::uint8_t value) {
         auto& values = type == LightType::Sky ? sky : block_light;
         const auto k = key(pos);
         if (value == 0) {
@@ -45,6 +45,7 @@ struct FakeWorld {
         } else {
             values[k] = value;
         }
+        return true;
     }
 
     [[nodiscard]] bool can_see_sky(LightPos pos) {
@@ -62,7 +63,7 @@ struct FakeWorld {
             .block_state = [this](LightPos pos) { return block(pos); },
             .get_light = [this](LightType type, LightPos pos) { return light(type, pos); },
             .set_light = [this](LightType type, LightPos pos, std::uint8_t value) {
-                set_light(type, pos, value);
+                return set_light(type, pos, value);
             },
             .can_see_sky = [this](LightPos pos) { return can_see_sky(pos); },
         };
@@ -223,7 +224,7 @@ CYANE_TEST(no_skylight_dimension_skips_all_sky_work_and_callbacks) {
         .block_state = [&world](LightPos pos) { return world.block(pos); },
         .get_light = [&world](LightType type, LightPos pos) { return world.light(type, pos); },
         .set_light = [&world](LightType type, LightPos pos, std::uint8_t value) {
-            world.set_light(type, pos, value);
+            return world.set_light(type, pos, value);
         },
         .can_see_sky = {},
     };

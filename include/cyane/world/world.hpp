@@ -6,17 +6,25 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "cyane/core/bytes.hpp"
 #include "cyane/world/blocks.hpp"
 #include "cyane/world/chunk.hpp"
-#include "cyane/world/chunk_codec.hpp"
-#include "cyane/world/chunk_generator.hpp"
-#include "cyane/world/dim_generators.hpp"
-#include "cyane/world/gen_end_podium.hpp"
+#include "cyane/world/light_tables.hpp"
+
+namespace cyane::world {
+class LightEngine;
+namespace gen {
+class ChunkGeneratorOverworld;
+class ChunkGeneratorHell;
+class ChunkGeneratorEnd;
+}
+}
 
 namespace cyane::world {
 
@@ -26,6 +34,12 @@ namespace cyane::world {
 // 多个 I/O reactor 线程共享，全部访问加锁。
 class World {
 public:
+    World();
+    ~World();
+    using LootChestCallback =
+        std::function<void(std::int32_t, std::int32_t, std::int32_t, std::string_view,
+                           std::int64_t)>;
+
     // 读取方块：未物化区块按 baseline 兜底
     [[nodiscard]] std::uint16_t block_at(std::int32_t wx, std::int32_t wy, std::int32_t wz) {
         if (wy < 0 || wy >= kChunkSizeY) {
@@ -61,9 +75,9 @@ public:
                                             static_cast<std::size_t>(wz - pos->world_z())));
     }
 
-    // 修改方块：物化所在区块并标记脏；缺失 section 由 Chunk 按全空气创建
-    // （超平坦区块物化时 section 0 已承载 baseline，不会走到该路径）
-    void set_block(std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {        if (wy < 0 || wy >= kChunkSizeY) {
+    // 修改方块：物化所在区块并标记脏；已照亮区块同步执行原版 relightBlock
+    void set_block(std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
+        if (wy < 0 || wy >= kChunkSizeY) {
             return;
         }
         const auto pos = ChunkPos::from_world(wx, wz);
@@ -72,55 +86,53 @@ public:
         }
         std::lock_guard<std::mutex> lock{mutex_};
         auto& sc = ensure_locked(*pos);
+        const auto local_x = static_cast<std::size_t>(wx - pos->world_x());
+        const auto local_z = static_cast<std::size_t>(wz - pos->world_z());
+        if (sc.chunk.block_at(local_x, wy, local_z) == state) {
+            return;
+        }
         sc.chunk.set_block_state(wx, wy, wz, state);
         sc.dirty = true;
+        if (sc.light_ready) {
+            relight_block_locked({wx, wy, wz});
+            process_light_locked(1u << 18);
+            sc.chunk.set_light_populated(true);
+        }
     }
 
-    // 发送/编码用：物化（如缺）后返回拷贝；已存在的区块原样返回
+    // 发送/编码用：物化（如缺）后返回拷贝（不强制点灯，热点路径避免 3×3 邻域光算）
     [[nodiscard]] Chunk chunk_at(ChunkPos pos) {
         std::lock_guard<std::mutex> lock{mutex_};
         return ensure_locked(pos).chunk;
     }
 
-    // 设置世界生成器（Server 启动时注入，替换超平坦 baseline）
-    void set_generator(std::uint64_t seed, std::filesystem::path structure_dir = {}) {
-        generator_ = std::make_unique<gen::ChunkGeneratorOverworld>(seed);
-        if (!structure_dir.empty()) {
-            generator_->set_structure_dir(std::move(structure_dir));
-        }
+    // 网络发送用：物化并确保光照初始化（连同已加载邻区块，保证边界光正确）
+    [[nodiscard]] Chunk chunk_at_lit(ChunkPos pos) {
+        std::lock_guard<std::mutex> lock{mutex_};
+        auto& sc = ensure_locked(pos);
+        ensure_chunk_light_locked(pos, true);
+        return sc.chunk;
     }
+
+    // 设置世界生成器（Server 启动时注入，替换超平坦 baseline）
+    void set_generator(std::uint64_t seed, std::filesystem::path structure_dir = {});
 
     // 下界维度：用一个独立生成器，区块只驻留内存（不写 region，避免与主世界共用文件名）
-    void set_hell_generator(std::uint64_t seed) {
-        hell_generator_ = std::make_unique<gen::ChunkGeneratorHell>(seed);
-        generator_.reset();
-    }
+    void set_hell_generator(std::uint64_t seed);
 
-    void set_end_generator(std::uint64_t seed) {
-        end_generator_ = std::make_unique<gen::ChunkGeneratorEnd>(
-            static_cast<std::int64_t>(seed), end_structure_dir_);
-        generator_.reset();
-    }
+    void set_end_generator(std::uint64_t seed);
 
     // 战利品箱登记回调：结构生成期间调用 emit_loot_chest 的位置会转发到这里
-    void set_loot_chest_callback(gen::LootChestFn fn) { loot_chest_fn_ = std::move(fn); }
+    void set_loot_chest_callback(LootChestCallback fn) { loot_chest_fn_ = std::move(fn); }
 
     void set_end_structure_dir(std::filesystem::path dir) { end_structure_dir_ = std::move(dir); }
 
     // 末影龙死亡后激活返回门：把中央基座重刷为激活态（WorldGenEndPodium(active=true)）
-    void activate_end_exit_portal() {
-        gen::BlockTarget target{
-            .get = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
-                return block_at(wx, wy, wz);
-            },
-            .set = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
-                set_block(wx, wy, wz, state);
-            }};
-        (void)gen::generate_end_podium(target, 0, 64, 0, true);
-    }
+    void activate_end_exit_portal();
 
     [[nodiscard]] bool is_hell() const noexcept { return hell_generator_ != nullptr; }
     [[nodiscard]] bool is_end() const noexcept { return end_generator_ != nullptr; }
+    [[nodiscard]] bool has_skylight() const noexcept { return has_skylight_; }
 
     // 世界存档：整体替换区块内容（explicit 语义：缺失 section = 空气）。
     // 从磁盘启动载入时 dirty=false（文件即权威，无需回写）；程序化构造传 true。
@@ -131,13 +143,12 @@ public:
         sc->chunk = std::move(chunk);
         sc->dirty = dirty;
         sc->source_nbt = std::move(source_nbt);
+        sc->light_ready = sc->chunk.light_populated();
         chunks_.insert_or_assign(chunk_key(pos), std::move(sc));
     }
 
     // 区块的磁盘原始 NBT（无则空）
-    [[nodiscard]] std::size_t dungeon_success() const {
-        return generator_ ? generator_->dungeon_success() : 0;
-    }
+    [[nodiscard]] std::size_t dungeon_success() const;
 
     [[nodiscard]] std::size_t spill_written() const noexcept { return spill_written_; }
     [[nodiscard]] std::size_t spill_dropped() const noexcept { return spill_dropped_; }
@@ -150,9 +161,8 @@ public:
         return {};
     }
 
-    // 有效光照等级：max(sky_light, block_light)，返回 0 表示该位置无区块/无光照数据。
-    // 用于生成判定：实体只能在区块内（有区块数据）生成。
-    [[nodiscard]] std::uint8_t light_at(std::int32_t wx, std::int32_t wy, std::int32_t wz) const {
+    // 有效光照等级：max(sky_light, block_light)；区块未初始化光照时先按原版算法补算。
+    [[nodiscard]] std::uint8_t light_at(std::int32_t wx, std::int32_t wy, std::int32_t wz) {
         if (wy < 0 || wy >= kChunkSizeY) {
             return 0;
         }
@@ -161,22 +171,18 @@ public:
             return 0;
         }
         std::lock_guard<std::mutex> lock{mutex_};
-        const auto* sc = find_locked(*pos);
-        if (sc == nullptr) {
+        if (find_locked(*pos) == nullptr) {
             return 0;
         }
-        const auto* section = sc->chunk.section(static_cast<std::size_t>(wy) / 16);
-        if (section == nullptr || section->empty() ||
-            section->sky_light.empty() || section->block_light.empty()) {
-            return 0;
-        }
-        const auto idx = section_index(static_cast<std::size_t>(wx - pos->world_x()),
-                                       static_cast<std::size_t>(wy % 16),
-                                       static_cast<std::size_t>(wz - pos->world_z()));
-        const auto sky = static_cast<std::uint8_t>(section->sky_light[idx >> 1] >> ((idx & 1u) ? 4u : 0u) & 0xF);
-        const auto block = static_cast<std::uint8_t>(section->block_light[idx >> 1] >> ((idx & 1u) ? 4u : 0u) & 0xF);
+        ensure_chunk_light_locked(*pos, false);
+        const LightPos light_pos{wx, wy, wz};
+        const auto sky = light_get_locked(LightType::Sky, light_pos);
+        const auto block = light_get_locked(LightType::Block, light_pos);
         return static_cast<std::uint8_t>(std::max(sky, block));
     }
+
+    void tick_light(std::size_t budget = 65536);
+    void flush_light();
 
     // 按需加载回调：区块不在内存时（被释放后玩家回来）从磁盘重读，
     // 返回 true 表示载入了真实地形。由 WorldPersistence 注入（读 region + 恢复方块实体）。
@@ -252,6 +258,7 @@ public:
         Chunk chunk;
         Bytes source_nbt;  // 磁盘原始 NBT；无损保存时打补丁的底
         bool dirty{false};
+        bool light_ready{false};
     };
 
     class BlockCache {
@@ -352,143 +359,15 @@ private:
     }
 
     // 单个区块的装饰，带"只跑一次"门闸（原版 Chunk.isTerrainPopulated）
-    void populate_one_locked(StoredChunk& stored) {
-        if (!generator_ || hell_generator_ != nullptr || end_generator_ != nullptr ||
-            stored.chunk.terrain_populated()) {
-            return;
-        }
-        stored.chunk.set_terrain_populated(true);
-        // 装饰期间允许越界写入落到已存在的邻居区块；目标不存在则丢弃
-        // （不触发生成，避免按需生成下的递归）。
-        auto* self = &stored;
-        stored.chunk.set_spill_writer(
-            [this, self](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::uint16_t state) {
-                const auto pos = ChunkPos::from_world(wx, wz);
-                if (!pos) {
-                    return;
-                }
-                auto* target = find_locked(*pos);
-                if (target == nullptr) {
-                    ++spill_dropped_;
-                    return;
-                }
-                target->chunk.set_block_state(wx, wy, wz, state);
-                target->dirty = true;
-                ++spill_written_;
-                (void)self;
-            });
-        gen::LootChestFn* loot_sink = loot_chest_fn_ ? &loot_chest_fn_ : nullptr;
-        gen::LootSinkScope loot_scope{loot_sink};
-        // 地牢跨区块且需要读邻区块，用回调绕开 World 的互斥量（此处在锁内）
-        gen::DungeonTarget dungeon_target{
-            .get = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz) -> std::uint16_t {
-                if (wy < 0 || wy >= kChunkSizeY) {
-                    return kStateAir;
-                }
-                const auto pos = ChunkPos::from_world(wx, wz);
-                if (!pos) {
-                    return kStateAir;
-                }
-                auto* sc = find_locked(*pos);
-                if (sc == nullptr) {
-                    return kStateAir;
-                }
-                return sc->chunk.block_at(static_cast<std::size_t>(wx - pos->world_x()), wy,
-                                          static_cast<std::size_t>(wz - pos->world_z()));
-            },
-            .set = [this](std::int32_t wx, std::int32_t wy, std::int32_t wz,
-                          std::uint16_t state) {
-                const auto pos = ChunkPos::from_world(wx, wz);
-                if (!pos) {
-                    return;
-                }
-                auto* sc = find_locked(*pos);
-                if (sc == nullptr) {
-                    return;
-                }
-                sc->chunk.set_block_state(wx, wy, wz, state);
-                sc->dirty = true;
-            }};
-        generator_->populate(stored.chunk.pos().x, stored.chunk.pos().z, stored.chunk,
-                             &dungeon_target);
-        stored.chunk.clear_spill_writer();
-        stored.dirty = true;
-    }
+    void populate_one_locked(StoredChunk& stored);
 
     // Chunk.populate(IChunkProvider, IChunkGenerator)：四向级联。
     // 每个方向都要求"正邻 + 对应斜邻"都在，才允许那一块的装饰执行。
-    void populate_cascade_locked(ChunkPos pos) {
-        auto* north = find_locked(ChunkPos{pos.x, pos.z - 1});
-        auto* east = find_locked(ChunkPos{pos.x + 1, pos.z});
-        auto* south = find_locked(ChunkPos{pos.x, pos.z + 1});
-        auto* west = find_locked(ChunkPos{pos.x - 1, pos.z});
-        if (east != nullptr && south != nullptr &&
-            find_locked(ChunkPos{pos.x + 1, pos.z + 1}) != nullptr) {
-            if (auto* self = find_locked(pos); self != nullptr) {
-                populate_one_locked(*self);
-            }
-        }
-        if (west != nullptr && south != nullptr &&
-            find_locked(ChunkPos{pos.x - 1, pos.z + 1}) != nullptr) {
-            populate_one_locked(*west);
-        }
-        if (north != nullptr && east != nullptr &&
-            find_locked(ChunkPos{pos.x + 1, pos.z - 1}) != nullptr) {
-            populate_one_locked(*north);
-        }
-        if (north != nullptr && west != nullptr) {
-            if (auto* north_west = find_locked(ChunkPos{pos.x - 1, pos.z - 1});
-                north_west != nullptr) {
-                populate_one_locked(*north_west);
-            }
-        }
-    }
+    void populate_cascade_locked(ChunkPos pos);
 
     // 只保证"地形就绪"（磁盘或生成），不触发装饰级联。
     // 装饰需要 3×3 邻域都存在，先把它铺出来再单独跑级联。
-    [[nodiscard]] StoredChunk& ensure_terrain_locked(ChunkPos pos) {
-        const auto key = chunk_key(pos);
-        if (auto it = chunks_.find(key); it != chunks_.end()) {
-            return *it->second;
-        }
-        // 先试磁盘按需加载（释放区块回归），失败再试世界生成器，最后回退超平坦
-        if (loader_) {
-            Chunk loaded{pos};
-            Bytes source;
-            if (loader_(pos, loaded, source)) {
-                auto sc = std::make_shared<StoredChunk>();
-                sc->chunk = std::move(loaded);
-                // 磁盘上的区块已装饰过（NBT 里 TerrainPopulated=1），不再重复
-                sc->chunk.set_terrain_populated(true);
-                sc->source_nbt = std::move(source);
-                sc->dirty = false;
-                return *chunks_.emplace(key, std::move(sc)).first->second;
-            }
-        }
-        if (generator_ || hell_generator_ || end_generator_) {
-            auto sc = std::make_shared<StoredChunk>();
-            if (hell_generator_) {
-                world::Chunk chunk{pos};
-                gen::LootChestFn* sink = loot_chest_fn_ ? &loot_chest_fn_ : nullptr;
-                gen::LootSinkScope loot_scope{sink};
-                hell_generator_->generate(pos.x, pos.z, chunk);
-                sc->chunk = std::move(chunk);
-            } else if (end_generator_) {
-                world::Chunk chunk{pos};
-                gen::LootChestFn* sink = loot_chest_fn_ ? &loot_chest_fn_ : nullptr;
-                gen::LootSinkScope loot_scope{sink};
-                end_generator_->generate(pos.x, pos.z, chunk);
-                sc->chunk = std::move(chunk);
-            } else {
-                sc->chunk = generator_->generate(pos.x, pos.z);
-            }
-            sc->dirty = true;
-            return *chunks_.emplace(key, std::move(sc)).first->second;
-        }
-        auto sc = std::make_shared<StoredChunk>();
-        sc->chunk = materialize_flat(pos);
-        return *chunks_.emplace(key, std::move(sc)).first->second;
-    }
+    [[nodiscard]] StoredChunk& ensure_terrain_locked(ChunkPos pos);
 
     // 超平坦物化：section 0 显式承载 baseline（bedrock/dirt/grass），其余 section 缺失 = 空气
     [[nodiscard]] static Chunk materialize_flat(ChunkPos pos) {
@@ -522,11 +401,23 @@ private:
         return *find_locked(pos);
     }
 
+    [[nodiscard]] LightEngine& light_engine_locked();
+    [[nodiscard]] std::uint16_t light_block_state_locked(LightPos pos) const;
+    [[nodiscard]] std::uint8_t light_get_locked(LightType type, LightPos pos) const;
+    [[nodiscard]] bool light_set_locked(LightType type, LightPos pos, std::uint8_t value);
+    [[nodiscard]] bool can_see_sky_locked(LightPos pos) const;
+    void ensure_chunk_light_locked(ChunkPos pos, bool ensure_neighbors);
+    void initialize_chunk_light_locked(ChunkPos pos);
+    void relight_block_locked(LightPos pos);
+    void process_light_locked(std::size_t budget);
+    void drain_light_locked();
+    void reset_light_state_locked();
+
     mutable std::mutex mutex_;
     // 装饰越界写入的统计（调试/测试用）
     std::size_t spill_written_{0};
     std::size_t spill_dropped_{0};
-    gen::LootChestFn loot_chest_fn_;
+    LootChestCallback loot_chest_fn_;
     // shared_ptr：release 后 BlockCache 等锁外读者仍可安全持有区块
     std::unordered_map<std::int64_t, std::shared_ptr<StoredChunk>> chunks_;
     ChunkLoader loader_;  // WorldPersistence 注入；ensure_locked 在持锁状态下调用
@@ -534,6 +425,8 @@ private:
     std::unique_ptr<gen::ChunkGeneratorHell> hell_generator_;
     std::unique_ptr<gen::ChunkGeneratorEnd> end_generator_;
     std::filesystem::path end_structure_dir_;  // 世界生成器（M5）
+    bool has_skylight_{true};
+    std::unique_ptr<LightEngine> light_engine_;
 };
 
 }

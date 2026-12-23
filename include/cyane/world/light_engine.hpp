@@ -14,158 +14,15 @@
 #include <utility>
 
 #include "cyane/world/blocks.hpp"
+#include "cyane/world/light_tables.hpp"
 
 namespace cyane::world {
-
-inline constexpr std::size_t kLightValueCount = 4096;
-inline constexpr std::size_t kLightArrayByteCount = kLightValueCount / 2;
-
-class LightArray {
-public:
-    using Storage = std::array<std::uint8_t, kLightArrayByteCount>;
-
-    [[nodiscard]] static constexpr std::size_t index(std::size_t x, std::size_t y,
-                                                     std::size_t z) noexcept {
-        return (y << 8) | (z << 4) | x;
-    }
-
-    [[nodiscard]] constexpr std::uint8_t get(std::size_t x, std::size_t y,
-                                             std::size_t z) const noexcept {
-        if (x >= 16 || y >= 16 || z >= 16) {
-            return 0;
-        }
-        return get_index(index(x, y, z));
-    }
-
-    constexpr void set(std::size_t x, std::size_t y, std::size_t z,
-                       std::uint8_t value) noexcept {
-        if (x < 16 && y < 16 && z < 16) {
-            set_index(index(x, y, z), value);
-        }
-    }
-
-    [[nodiscard]] constexpr std::uint8_t get_index(std::size_t value_index) const noexcept {
-        if (value_index >= kLightValueCount) {
-            return 0;
-        }
-        const std::uint8_t byte = data_[value_index >> 1];
-        return (value_index & 1u) == 0 ? static_cast<std::uint8_t>(byte & 0x0Fu)
-                                       : static_cast<std::uint8_t>((byte >> 4) & 0x0Fu);
-    }
-
-    constexpr void set_index(std::size_t value_index, std::uint8_t value) noexcept {
-        if (value_index >= kLightValueCount) {
-            return;
-        }
-        std::uint8_t& byte = data_[value_index >> 1];
-        const auto nibble = static_cast<std::uint8_t>(value & 0x0Fu);
-        if ((value_index & 1u) == 0) {
-            byte = static_cast<std::uint8_t>((static_cast<unsigned>(byte) & 0xF0u) | nibble);
-        } else {
-            byte = static_cast<std::uint8_t>((static_cast<unsigned>(byte) & 0x0Fu) |
-                                             (static_cast<unsigned>(nibble) << 4U));
-        }
-    }
-
-    constexpr void fill(std::uint8_t value) noexcept {
-        const auto nibble = static_cast<std::uint8_t>(value & 0x0Fu);
-        data_.fill(static_cast<std::uint8_t>(nibble | (nibble << 4)));
-    }
-
-    [[nodiscard]] constexpr std::span<std::uint8_t, kLightArrayByteCount> data() noexcept {
-        return data_;
-    }
-
-    [[nodiscard]] constexpr std::span<const std::uint8_t, kLightArrayByteCount> data() const noexcept {
-        return data_;
-    }
-
-private:
-    Storage data_{};
-};
-
-[[nodiscard]] consteval std::array<std::uint8_t, 256> make_light_opacity_table() {
-    std::array<std::uint8_t, 256> opacity{};
-    std::array<bool, 256> assigned{};
-    opacity.fill(15);
-
-    const auto assign = [&opacity, &assigned](unsigned id, std::uint8_t value) constexpr {
-        if (id >= opacity.size() || assigned[id]) {
-            throw "duplicate or invalid block id in light opacity table";
-        }
-        assigned[id] = true;
-        opacity[id] = value;
-    };
-    const auto set = [&assign](std::uint8_t value, auto ids) constexpr {
-        for (const unsigned id : ids) {
-            assign(id, value);
-        }
-    };
-
-    set(0, std::array{
-        0u, 6u, 10u, 11u, 20u, 26u, 27u, 28u, 29u, 31u, 32u, 33u, 34u, 36u, 37u, 38u, 39u, 40u,
-        50u, 51u, 52u, 54u, 55u, 59u, 63u, 64u, 65u, 66u, 68u, 69u, 70u, 71u, 72u, 75u, 76u,
-        77u, 78u, 81u, 83u, 85u, 90u, 92u, 93u, 94u, 95u, 96u, 101u, 102u, 104u, 105u,
-        106u, 107u, 111u, 113u, 115u, 116u, 117u, 118u, 119u, 120u, 122u, 127u, 130u, 131u,
-        132u, 138u, 139u, 140u, 141u, 142u, 143u, 144u, 145u, 146u, 147u, 148u, 149u,
-        150u, 151u, 154u, 157u, 160u, 165u, 167u, 171u, 175u, 176u, 177u, 178u, 183u,
-        184u, 185u, 186u, 187u, 188u, 189u, 190u, 191u, 192u, 193u, 194u, 195u, 196u,
-        197u, 198u, 199u, 200u, 209u, 217u, 219u, 220u, 221u, 222u, 223u, 224u, 225u,
-        207u, 226u, 227u, 228u, 229u, 230u, 231u, 232u, 233u, 234u,
-    });
-    set(1, std::array{18u, 30u, 161u});
-    set(3, std::array{8u, 9u, 79u, 212u});
-    set(15, std::array{43u, 44u, 53u, 60u, 67u, 108u, 109u, 114u, 125u, 126u, 128u,
-                        134u, 135u, 136u, 156u, 163u, 164u, 180u, 181u, 182u, 203u,
-                        204u, 205u, 208u});
-    return opacity;
-}
-
-inline constexpr auto kLightOpacityByBlock = make_light_opacity_table();
-
-[[nodiscard]] constexpr std::uint8_t light_opacity(std::uint16_t state) noexcept {
-    const auto id = block_id(state);
-    return id < kLightOpacityByBlock.size() ? kLightOpacityByBlock[id] : 15;
-}
-
-[[nodiscard]] constexpr std::uint8_t light_emission(std::uint16_t state) noexcept {
-    switch (block_id(state)) {
-        case 10: case 11: case 51: case 89: case 91: case 119: case 124: case 138: case 169:
-        case 209:
-            return 15;
-        case 50: case 198:
-            return 14;
-        case 62:
-            return 13;
-        case 90:
-            return 11;
-        case 74: case 150:
-            return 9;
-        case 76: case 130:
-            return 7;
-        case 213:
-            return 3;
-        case 39: case 40: case 117: case 120: case 122:
-            return 1;
-        default:
-            return 0;
-    }
-}
-
-struct LightPos {
-    std::int32_t x{};
-    std::int32_t y{};
-    std::int32_t z{};
-
-    [[nodiscard]] constexpr bool operator==(const LightPos&) const noexcept = default;
-};
-
-enum class LightType : std::uint8_t { Sky, Block };
 
 struct LightAccess {
     std::function<std::uint16_t(LightPos)> block_state;
     std::function<std::uint8_t(LightType, LightPos)> get_light;
-    std::function<void(LightType, LightPos, std::uint8_t)> set_light;
+    // 返回 false 表示该位置不可写（未加载/范围外），传播不再向外扩散
+    std::function<bool(LightType, LightPos, std::uint8_t)> set_light;
     std::function<bool(LightPos)> can_see_sky;
 };
 
@@ -197,8 +54,9 @@ public:
             light = opacity >= light ? 0 : static_cast<std::uint8_t>(light - opacity);
 
             if (read_light(LightType::Sky, pos) != light) {
-                access_.set_light(LightType::Sky, pos, light);
-                enqueue_neighborhood(LightType::Sky, pos, {world_x, min_y_, world_z}, true);
+                if (access_.set_light(LightType::Sky, pos, light)) {
+                    enqueue_neighborhood(LightType::Sky, pos, {world_x, min_y_, world_z}, true);
+                }
             }
         }
     }
@@ -218,6 +76,15 @@ public:
             return;
         }
         enqueue_neighborhood(type, pos, pos, false);
+    }
+
+    // 区块初始化用：所有种子共享同一无界原点，避免每个格子的 17 格邻域
+    // 各开一条队列造成同一位置被不同 origin 重复展开。
+    void queue_light_bulk(LightType type, LightPos pos) {
+        if (!in_height(pos.y) || (type == LightType::Sky && !has_skylight_)) {
+            return;
+        }
+        enqueue(type, pos, {0, 0, 0}, false, true);
     }
 
     [[nodiscard]] std::size_t process(std::size_t max_steps) {
@@ -242,8 +109,11 @@ public:
                 continue;
             }
 
-            access_.set_light(work.type, work.pos, next);
-            enqueue_neighborhood(work.type, work.pos, work.origin, work.column_region);
+            if (!access_.set_light(work.type, work.pos, next)) {
+                continue;
+            }
+            enqueue_neighborhood(work.type, work.pos, work.origin, work.column_region,
+                                 work.unlimited);
         }
         return processed;
     }
@@ -261,6 +131,7 @@ private:
         LightPos pos{};
         LightPos origin{};
         bool column_region{};
+        bool unlimited{};
 
         [[nodiscard]] constexpr bool operator==(const Work&) const noexcept = default;
     };
@@ -275,6 +146,7 @@ private:
             hash ^= std::hash<std::int32_t>{}(work.origin.y) + 0x9E3779B9u + (hash << 6) + (hash >> 2);
             hash ^= std::hash<std::int32_t>{}(work.origin.z) + 0x9E3779B9u + (hash << 6) + (hash >> 2);
             hash ^= static_cast<std::size_t>(work.column_region) + 0x9E3779B9u + (hash << 6) + (hash >> 2);
+            hash ^= static_cast<std::size_t>(work.unlimited) + 0x9E3779B9u + (hash << 6) + (hash >> 2);
             return hash;
         }
     };
@@ -306,13 +178,15 @@ private:
         return dx + dy + dz;
     }
 
-    void enqueue(LightType type, LightPos pos, LightPos origin, bool column_region) {
+    void enqueue(LightType type, LightPos pos, LightPos origin, bool column_region,
+                 bool unlimited = false) {
         constexpr std::int64_t kUpdateRange = 17;
-        if ((column_region && horizontal_distance(pos, origin) > kUpdateRange) ||
-            (!column_region && manhattan_distance(pos, origin) > kUpdateRange)) {
+        if (!unlimited &&
+            ((column_region && horizontal_distance(pos, origin) > kUpdateRange) ||
+            (!column_region && manhattan_distance(pos, origin) > kUpdateRange))) {
             return;
         }
-        const Work work{type, pos, origin, column_region};
+        const Work work{type, pos, origin, column_region, unlimited};
         if (queued_.insert(work).second) {
             pending_.push_back(work);
         }
@@ -336,8 +210,9 @@ private:
         return true;
     }
 
-    void enqueue_neighborhood(LightType type, LightPos pos, LightPos origin, bool column_region) {
-        enqueue(type, pos, origin, column_region);
+    void enqueue_neighborhood(LightType type, LightPos pos, LightPos origin, bool column_region,
+                              bool unlimited = false) {
+        enqueue(type, pos, origin, column_region, unlimited);
         constexpr std::array<std::array<std::int32_t, 3>, 6> offsets{{
             {{-1, 0, 0}}, {{1, 0, 0}}, {{0, -1, 0}},
             {{0, 1, 0}}, {{0, 0, -1}}, {{0, 0, 1}},
@@ -345,7 +220,7 @@ private:
         for (const auto& delta : offsets) {
             LightPos neighbor{};
             if (offset(pos, delta[0], delta[1], delta[2], neighbor) && in_height(neighbor.y)) {
-                enqueue(type, neighbor, origin, column_region);
+                enqueue(type, neighbor, origin, column_region, unlimited);
             }
         }
     }
@@ -374,7 +249,10 @@ private:
             return;
         }
 
-        access_.set_light(work.type, work.pos, 0);
+        if (!access_.set_light(work.type, work.pos, 0)) {
+            enqueue_neighborhood(work.type, work.pos, removal.origin, false);
+            return;
+        }
         enqueue(work.type, work.pos, removal.origin, false);
         constexpr std::array<std::array<std::int32_t, 3>, 6> offsets{{
             {{-1, 0, 0}}, {{1, 0, 0}}, {{0, -1, 0}},

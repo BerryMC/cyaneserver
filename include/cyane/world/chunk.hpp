@@ -9,7 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include "cyane/core/error.hpp"
 #include "cyane/world/blocks.hpp"
+#include "cyane/world/light_tables.hpp"
 
 namespace cyane::world {
 
@@ -63,12 +65,26 @@ struct [[nodiscard]] Section {
         }
         states[section_index(x, y, z)] = value;
     }
+
+    [[nodiscard]] std::uint8_t block_light_value(std::size_t index) const noexcept {
+        return nibble_get(block_light, index);
+    }
+
+    [[nodiscard]] std::uint8_t sky_light_value(std::size_t index) const noexcept {
+        return nibble_get(sky_light, index);
+    }
 };
 
 class [[nodiscard]] Chunk {
 public:
-    Chunk() { biomes_.fill(1); }
-    explicit Chunk(ChunkPos pos) : pos_{std::move(pos)} { biomes_.fill(1); }
+    Chunk() {
+        biomes_.fill(1);
+        height_dirty_.fill(true);
+    }
+    explicit Chunk(ChunkPos pos) : pos_{std::move(pos)} {
+        biomes_.fill(1);
+        height_dirty_.fill(true);
+    }
 
     [[nodiscard]] const ChunkPos& pos() const noexcept { return pos_; }
 
@@ -85,6 +101,8 @@ public:
     void set_section(std::size_t y, Section section) {
         if (y < kSectionCount) {
             sections_[y] = std::move(section);
+            height_dirty_.fill(true);
+            light_populated_ = false;
         }
     }
 
@@ -96,6 +114,39 @@ public:
     // 保证每个区块的矿脉/装饰只跑一次。
     [[nodiscard]] bool terrain_populated() const noexcept { return terrain_populated_; }
     void set_terrain_populated(bool value) noexcept { terrain_populated_ = value; }
+
+    [[nodiscard]] bool light_populated() const noexcept { return light_populated_; }
+    void set_light_populated(bool value) noexcept { light_populated_ = value; }
+
+    // 原版 Chunk.getHeightValue：列内最高不透光方块 y+1
+    [[nodiscard]] std::int32_t height_at(std::size_t x, std::size_t z) const noexcept {
+        if (x >= kChunkSizeX || z >= kChunkSizeZ) {
+            return 0;
+        }
+        const std::size_t column = z * kChunkSizeX + x;
+        if (height_dirty_[column]) {
+            std::int32_t height = 0;
+            for (std::int32_t y = kChunkSizeY - 1; y >= 0; --y) {
+                if (light_opacity(block_at(x, y, z)) > 0) {
+                    height = y + 1;
+                    break;
+                }
+            }
+            height_map_[column] = height;
+            height_dirty_[column] = false;
+        }
+        return height_map_[column];
+    }
+
+    [[nodiscard]] std::array<std::int32_t, 256> height_map() const noexcept {
+        std::array<std::int32_t, 256> out{};
+        for (std::size_t z = 0; z < kChunkSizeZ; ++z) {
+            for (std::size_t x = 0; x < kChunkSizeX; ++x) {
+                out[z * kChunkSizeX + x] = height_at(x, z);
+            }
+        }
+        return out;
+    }
 
     [[nodiscard]] const std::array<std::uint8_t, 256>& biomes() const noexcept { return biomes_; }
 
@@ -159,6 +210,8 @@ public:
         sections_[static_cast<std::size_t>(wy) / 16].set(
             static_cast<std::size_t>(sx), static_cast<std::size_t>(wy % 16),
             static_cast<std::size_t>(sz), state);
+        height_dirty_[static_cast<std::size_t>(sz) * kChunkSizeX + static_cast<std::size_t>(sx)] = true;
+        light_populated_ = false;
     }
 
     // 局部坐标设置方块（区块生成器用）
@@ -168,6 +221,8 @@ public:
         }
         sections_[static_cast<std::size_t>(wy) / 16].set(
             lx, static_cast<std::size_t>(wy % 16), lz, state);
+        height_dirty_[lz * kChunkSizeX + lx] = true;
+        light_populated_ = false;
     }
 
     // 局部坐标读取方块（区块生成器用）
@@ -186,7 +241,10 @@ private:
     ChunkPos pos_;
     std::array<Section, kSectionCount> sections_{};
     std::array<std::uint8_t, 256> biomes_{};
+    mutable std::array<std::int32_t, 256> height_map_{};
+    mutable std::array<bool, 256> height_dirty_{};
     bool terrain_populated_{false};
+    bool light_populated_{false};
     SpillWriter spill_{};
 };
 

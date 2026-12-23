@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <exception>
 #include <format>
@@ -43,7 +44,13 @@ inline void report_failure(std::string_view file, int line, std::string_view exp
 
 inline int run_all() {
     std::uint64_t failed_cases = 0;
+    std::size_t ran = 0;
+    const char* filter = std::getenv("CYANE_TEST_FILTER");
     for (const auto& test_case : registry()) {
+        if (filter != nullptr && test_case.name.find(filter) == std::string_view::npos) {
+            continue;
+        }
+        ++ran;
         const std::uint64_t before = failure_count();
         try {
             test_case.fn();
@@ -58,7 +65,7 @@ inline int run_all() {
         }
         std::print("  {:<44} {}\n", test_case.name, ok ? "ok" : "FAILED");
     }
-    std::print("\n{} tests, {} failed, {} assertions failed\n", registry().size(), failed_cases, failure_count());
+    std::print("\n{} tests, {} failed, {} assertions failed\n", ran, failed_cases, failure_count());
     return failed_cases == 0 ? 0 : 1;
 }
 

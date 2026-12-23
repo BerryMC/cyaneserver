@@ -638,10 +638,10 @@ void Connection::break_unsupported_neighbors(std::int32_t x, std::int32_t y, std
 }
 
 void Connection::send_chunk(world::ChunkPos pos) {
-    const world::Chunk chunk = context_.world != nullptr ? context_.world->chunk_at(pos)
+    const world::Chunk chunk = context_.world != nullptr ? context_.world->chunk_at_lit(pos)
                                                          : world::make_flat_chunk(pos);
     cyane::ByteWriter fields;
-    world::write_full_chunk(fields, chunk);
+    world::write_full_chunk(fields, chunk, dimension_ == 0);
     send_packet(proto::play_cb::kChunkData, fields.data());
     loaded_chunks_.insert(detail::chunk_key(pos));
 }

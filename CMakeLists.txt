@@ -40,6 +40,7 @@ option(CYANE_BUILD_TESTS "Build unit tests" ON)
 option(CYANE_LTO "Enable thin LTO" OFF)
 option(CYANE_SANITIZE "Enable ASan+UBSan" OFF)
 option(CYANE_WERROR "Treat warnings as errors" OFF)
+option(CYANE_PCH "Use precompiled headers for heavy shared headers" ON)
 
 add_library(cyane_flags INTERFACE)
 target_compile_options(cyane_flags INTERFACE ${CYANE_WARNINGS} ${CYANE_OPT_FLAGS})
@@ -108,9 +109,12 @@ add_library(cyane_world
   src/world/nbt.cpp
   src/world/region.cpp
   src/world/anvil.cpp
+  src/world/world.cpp
   src/world/level_dat.cpp
   src/world/save_handler.cpp
   src/world/save_format.cpp
+  src/world/light_tables.cpp
+  src/world/world_lighting.cpp
 )
 target_include_directories(cyane_world PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(cyane_world PUBLIC cyane::core cyane::proto)
@@ -144,6 +148,10 @@ add_library(cyane_net
 target_include_directories(cyane_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(cyane_net PUBLIC cyane::crypto cyane::proto cyane::world)
 add_library(cyane::net ALIAS cyane_net)
+if(CYANE_PCH AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  target_precompile_headers(cyane_net PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/cyane/net/connection.hpp")
+endif()
 
 add_library(cyane_game
   src/game/command.cpp
@@ -164,6 +172,10 @@ target_include_directories(cyane_game PUBLIC
 )
 target_link_libraries(cyane_game PUBLIC cyane::net)
 add_library(cyane::game ALIAS cyane_game)
+if(CYANE_PCH AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  target_precompile_headers(cyane_game PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/cyane/game/server.hpp")
+endif()
 
 add_executable(cyane src/main.cpp)
 target_link_libraries(cyane PRIVATE cyane::game)
@@ -217,6 +229,7 @@ if(CYANE_BUILD_TESTS)
     tests/test_game_rule_effects.cpp
     tests/test_redstone.cpp
     tests/test_light.cpp
+    tests/test_world_lighting.cpp
     tests/test_world.cpp
     tests/test_dragon.cpp
     tests/test_enchant.cpp
@@ -231,6 +244,43 @@ if(CYANE_BUILD_TESTS)
   )
   target_include_directories(cyane_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   target_link_libraries(cyane_tests PRIVATE cyane::game)
+  if(CYANE_PCH AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    target_precompile_headers(cyane_tests PRIVATE
+      <algorithm>
+      <array>
+      <atomic>
+      <chrono>
+      <cstdint>
+      <cstdio>
+      <cstdlib>
+      <cstring>
+      <deque>
+      <filesystem>
+      <format>
+      <functional>
+      <limits>
+      <map>
+      <memory>
+      <mutex>
+      <optional>
+      <random>
+      <set>
+      <span>
+      <string>
+      <string_view>
+      <thread>
+      <unordered_map>
+      <unordered_set>
+      <utility>
+      <vector>
+      "${CMAKE_CURRENT_SOURCE_DIR}/include/cyane/core/bytes.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include/cyane/core/error.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include/cyane/item/item_stack.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include/cyane/world/blocks.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include/cyane/world/nbt.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_framework.hpp"
+    )
+  endif()
   # 测试既要在构建目录里跑（CI/常规开发），也要在任意树外目录里跑：注入 fixture 绝对路径
   target_compile_definitions(cyane_tests PRIVATE
     CYANE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/"

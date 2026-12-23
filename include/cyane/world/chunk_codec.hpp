@@ -47,7 +47,7 @@ inline constexpr std::uint8_t kBiomePlains = 1;
 }
 
 // 序列化单个 section（对应 DataPaletteBlock.b + 光照数组）
-inline void write_section(ByteWriter& out, const Section& section, bool overworld) {
+inline void write_section(ByteWriter& out, const Section& section, bool has_skylight) {
     std::vector<std::uint16_t> palette;
     palette.reserve(16);
     std::array<int, 1 << 13> lookup{};  // 全局状态 id → 调色板索引，-1 未入表
@@ -81,15 +81,26 @@ inline void write_section(ByteWriter& out, const Section& section, bool overworl
         out.i64(static_cast<std::int64_t>(word));
     }
 
-    // 方块光照 2048 字节（全 0）
     static const std::array<std::byte, kLightArrayBytes> kZeroLight{};
-    out.bytes(ByteSpan{kZeroLight.data(), kZeroLight.size()});
-
-    // 主世界额外写天空光 2048 字节（全亮 0xFF）
-    if (overworld) {
+    static const std::array<std::byte, kLightArrayBytes> kFullSkyLight = [] {
         std::array<std::byte, kLightArrayBytes> sky{};
         sky.fill(static_cast<std::byte>(0xFF));
-        out.bytes(ByteSpan{sky.data(), sky.size()});
+        return sky;
+    }();
+    if (section.block_light.size() == kLightArrayBytes) {
+        out.bytes(ByteSpan{reinterpret_cast<const std::byte*>(section.block_light.data()),
+                           section.block_light.size()});
+    } else {
+        out.bytes(ByteSpan{kZeroLight.data(), kZeroLight.size()});
+    }
+
+    if (has_skylight) {
+        if (section.sky_light.size() == kLightArrayBytes) {
+            out.bytes(ByteSpan{reinterpret_cast<const std::byte*>(section.sky_light.data()),
+                               section.sky_light.size()});
+        } else {
+            out.bytes(ByteSpan{kFullSkyLight.data(), kFullSkyLight.size()});
+        }
     }
 }
 
@@ -98,9 +109,7 @@ inline void write_section(ByteWriter& out, const Section& section, bool overworl
 // 把整块序列化为 Chunk Data(0x20) 字段（不含帧头）：
 //   int chunkX | int chunkZ | bool groundUp=true | varint primaryBitMask
 //   | varint dataLength | byte[] data | varint blockEntityCount(=0)
-inline void write_full_chunk(ByteWriter& out, const Chunk& chunk) {
-    constexpr bool overworld = true;
-
+inline void write_full_chunk(ByteWriter& out, const Chunk& chunk, bool has_skylight = true) {
     std::int32_t primary_bit_mask = 0;
     for (int y = 0; y < kSectionCount; ++y) {
         const Section* sec = chunk.section(static_cast<std::size_t>(y));
@@ -114,7 +123,7 @@ inline void write_full_chunk(ByteWriter& out, const Chunk& chunk) {
         if ((primary_bit_mask & (1 << y)) == 0) {
             continue;
         }
-        detail::write_section(data, *chunk.section(static_cast<std::size_t>(y)), overworld);
+        detail::write_section(data, *chunk.section(static_cast<std::size_t>(y)), has_skylight);
     }
     std::array<std::byte, detail::kBiomeBytes> biomes{};
     const auto& chunk_biomes = chunk.biomes();
