@@ -21,18 +21,6 @@ thread_local const RedstoneRuntime* tls_active_runtime = nullptr;
     return {pos.x + delta.dx, pos.y + delta.dy, pos.z + delta.dz};
 }
 
-[[nodiscard]] BlockPos3 direction_delta(Direction direction) noexcept {
-    switch (direction) {
-        case Direction::down: return {0, -1, 0};
-        case Direction::up: return {0, 1, 0};
-        case Direction::north: return {0, 0, -1};
-        case Direction::south: return {0, 0, 1};
-        case Direction::west: return {-1, 0, 0};
-        case Direction::east: return {1, 0, 0};
-    }
-    return {};
-}
-
 [[nodiscard]] bool in_height(std::int32_t y) noexcept {
     return y >= 0 && y < kChunkSizeY;
 }
@@ -43,6 +31,10 @@ thread_local const RedstoneRuntime* tls_active_runtime = nullptr;
 
 [[nodiscard]] bool is_fence_gate_id(std::uint16_t id) noexcept {
     return id == 107 || (id >= 183 && id <= 187);
+}
+
+[[nodiscard]] bool is_diode_id(std::uint16_t id) noexcept {
+    return id == 93 || id == 94 || id == 149 || id == 150;
 }
 
 }  // namespace
@@ -88,6 +80,10 @@ void RedstoneRuntime::clear() {
     scheduler_ = BlockUpdateScheduler{};
     carry_.clear();
     powered_trapdoors_.clear();
+    comparator_outputs_.clear();
+    comparator_modes_.clear();
+    repeater_seen_.clear();
+    torch_toggles_.clear();
     tick_count_.store(0, std::memory_order_relaxed);
 }
 
@@ -108,11 +104,23 @@ bool RedstoneRuntime::is_normal_cube(std::uint16_t state) noexcept {
         case 95: case 160:  // stained glass
         case 96: case 167:  // trapdoor
         case 107: case 183: case 184: case 185: case 186: case 187:  // fence gate
+        case 93: case 94: case 149: case 150:  // repeater / comparator
         case 123: case 124:  // redstone lamp
         case 152:  // redstone block
             return false;
         default:
             return true;
+    }
+}
+
+bool RedstoneRuntime::can_provide_power(std::uint16_t state) noexcept {
+    const auto id = block_id(state);
+    switch (id) {
+        case 55: case 69: case 75: case 76: case 77: case 143:
+        case 93: case 94: case 149: case 150: case 152:
+            return true;
+        default:
+            return false;
     }
 }
 
@@ -126,7 +134,13 @@ Direction RedstoneRuntime::torch_facing(std::uint8_t meta) noexcept {
     }
 }
 
-std::uint8_t RedstoneRuntime::weak_power(std::uint16_t state,
+std::uint8_t RedstoneRuntime::comparator_output_at(BlockPos3 position) const {
+    const auto it = comparator_outputs_.find(
+        pack_block_pos(position.x, position.y, position.z));
+    return it != comparator_outputs_.end() ? it->second : std::uint8_t{0};
+}
+
+std::uint8_t RedstoneRuntime::weak_power(BlockPos3 source, std::uint16_t state,
                                          Direction from_target_to_source) const noexcept {
     const auto id = block_id(state);
     if (id == 152) {
@@ -140,34 +154,63 @@ std::uint8_t RedstoneRuntime::weak_power(std::uint16_t state,
                    ? 15
                    : 0;
     }
+    if (id == 93 || id == 94 || id == 149 || id == 150) {
+        const auto facing = repeater_facing_from_meta(static_cast<std::uint8_t>(state_meta(state)));
+        if (from_target_to_source != facing) {
+            return 0;
+        }
+        if (id == 94) {
+            return 15;
+        }
+        if (id == 149 || id == 150) {
+            const bool powered = id == 150 || (state_meta(state) & 0x08U) != 0;
+            return powered ? comparator_output_at(source) : 0;
+        }
+    }
+    return 0;
+}
+
+std::uint8_t RedstoneRuntime::strong_power_from_neighbor(
+    BlockPos3 source, std::uint16_t state, Direction from_target_to_source) const {
+    const auto id = block_id(state);
+    const auto meta = static_cast<std::uint8_t>(state_meta(state));
+    if (id == 69 || id == 77 || id == 143) {
+        if ((meta & 0x08U) == 0) {
+            return 0;
+        }
+        const auto target = offset(source, opposite(from_target_to_source));
+        return add(source, support_delta(meta)) == target ? 15 : 0;
+    }
+    if (id == 76) {
+        return from_target_to_source == Direction::down ? 15 : 0;
+    }
+    if (id == 94) {
+        return repeater_facing_from_meta(meta) == from_target_to_source ? 15 : 0;
+    }
+    if (id == 149 || id == 150) {
+        const bool powered = id == 150 || (meta & 0x08U) != 0;
+        if (powered && repeater_facing_from_meta(meta) == from_target_to_source) {
+            return comparator_output_at(source);
+        }
+    }
     return 0;
 }
 
 std::uint8_t RedstoneRuntime::strong_power_at(
     BlockPos3 position, std::optional<BlockPos3> exclude) const {
+    std::uint8_t best = 0;
     for (const auto direction : directions()) {
         const auto neighbor = offset(position, direction);
         if (!in_height(neighbor.y) || (exclude && neighbor == *exclude)) {
             continue;
         }
         const auto state = world_.block_at(neighbor.x, neighbor.y, neighbor.z);
-        const auto id = block_id(state);
-        if (id == 69 || id == 77 || id == 143) {
-            if ((state_meta(state) & 0x08U) == 0) {
-                continue;
-            }
-            const auto support =
-                add(neighbor, support_delta(static_cast<std::uint8_t>(state_meta(state))));
-            if (support == position) {
-                return 15;
-            }
-        } else if (id == 76 && position.x == neighbor.x && position.z == neighbor.z &&
-                   position.y == neighbor.y + 1) {
-            // BlockRedstoneTorch.getStrongPower：强电向上，给火把上方方块
+        best = std::max(best, strong_power_from_neighbor(neighbor, state, direction));
+        if (best == 15) {
             return 15;
         }
     }
-    return 0;
+    return best;
 }
 
 std::uint8_t RedstoneRuntime::power_at(BlockPos3 position,
@@ -186,7 +229,56 @@ std::uint8_t RedstoneRuntime::power_at(BlockPos3 position,
         } else if (is_normal_cube(state)) {
             power = strong_power_at(neighbor, exclude);
         } else {
-            power = weak_power(state, direction);
+            power = weak_power(neighbor, state, direction);
+        }
+        best = std::max(best, power);
+        if (best == 15) {
+            return 15;
+        }
+    }
+    return best;
+}
+
+std::uint8_t RedstoneRuntime::diode_input_power(BlockPos3 position, std::uint16_t state) const {
+    const auto facing =
+        repeater_facing_from_meta(static_cast<std::uint8_t>(state_meta(state)));
+    const auto input = offset(position, facing);
+    if (!in_height(input.y)) {
+        return 0;
+    }
+    const auto input_state = world_.block_at(input.x, input.y, input.z);
+    if (block_id(input_state) == 55) {
+        return static_cast<std::uint8_t>(state_meta(input_state));
+    }
+    if (is_normal_cube(input_state)) {
+        return strong_power_at(input, std::nullopt);
+    }
+    return weak_power(input, input_state, facing);
+}
+
+std::uint8_t RedstoneRuntime::diode_side_power(BlockPos3 position, std::uint16_t state,
+                                               bool only_diodes) const {
+    const auto facing =
+        repeater_facing_from_meta(static_cast<std::uint8_t>(state_meta(state)));
+    std::uint8_t best = 0;
+    for (const auto side : {rotate_y(facing), rotate_y_ccw(facing)}) {
+        const auto neighbor = offset(position, side);
+        if (!in_height(neighbor.y)) {
+            continue;
+        }
+        const auto neighbor_state = world_.block_at(neighbor.x, neighbor.y, neighbor.z);
+        const auto neighbor_id = block_id(neighbor_state);
+        std::uint8_t power = 0;
+        if (only_diodes) {
+            if (is_diode_id(neighbor_id)) {
+                power = strong_power_from_neighbor(neighbor, neighbor_state, side);
+            }
+        } else if (neighbor_id == 55) {
+            power = static_cast<std::uint8_t>(state_meta(neighbor_state));
+        } else if (neighbor_id == 152) {
+            power = 15;
+        } else if (can_provide_power(neighbor_state)) {
+            power = strong_power_from_neighbor(neighbor, neighbor_state, side);
         }
         best = std::max(best, power);
         if (best == 15) {
@@ -201,9 +293,22 @@ bool RedstoneRuntime::torch_should_be_off(BlockPos3 position, std::uint16_t stat
     const auto support = offset(position, opposite(facing));
     const auto support_state = world_.block_at(support.x, support.y, support.z);
     if (!is_normal_cube(support_state)) {
-        return weak_power(support_state, facing) > 0 || power_at(support, position) > 0;
+        return weak_power(support, support_state, facing) > 0 ||
+               power_at(support, position) > 0;
     }
     return strong_power_at(support, position) > 0;
+}
+
+bool RedstoneRuntime::torch_burned_out(BlockPos3 position, std::uint64_t now,
+                                       bool record_off) {
+    auto& toggles = torch_toggles_[pack_block_pos(position.x, position.y, position.z)];
+    while (!toggles.empty() && now > toggles.front() && now - toggles.front() > 60) {
+        toggles.pop_front();
+    }
+    if (record_off) {
+        toggles.push_back(now);
+    }
+    return toggles.size() >= 8;
 }
 
 std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
@@ -261,6 +366,12 @@ std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
                                      std::int64_t delay) {
         (void)scheduler_.schedule(position, block_id, now, delay);
     };
+    std::unordered_set<std::int64_t> scheduled_this_tick;
+    const auto diode_pending = [&](BlockPos3 position, std::uint16_t canonical_id) {
+        const auto key = pack_block_pos(position.x, position.y, position.z);
+        return scheduled_this_tick.contains(key) ||
+               scheduler_.is_scheduled(position, canonical_id);
+    };
 
     std::deque<BlockPos3> pulled;
     {
@@ -276,6 +387,8 @@ std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
     }
     carry_.clear();
     (void)scheduler_.tick(now, config_.scheduled_budget, [&](const ScheduledBlockUpdate& update) {
+        scheduled_this_tick.insert(
+            pack_block_pos(update.position.x, update.position.y, update.position.z));
         enqueue_work(update.position, true);
     });
 
@@ -298,8 +411,19 @@ std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
         const auto position = item.position;
         const auto state = world_.block_at(position.x, position.y, position.z);
         const auto id = block_id(state);
+        const auto pack_key = pack_block_pos(position.x, position.y, position.z);
         if (id != 96 && id != 167) {
-            powered_trapdoors_.erase(pack_block_pos(position.x, position.y, position.z));
+            powered_trapdoors_.erase(pack_key);
+        }
+        if (id != 75 && id != 76) {
+            torch_toggles_.erase(pack_key);
+        }
+        if (id != 93 && id != 94) {
+            repeater_seen_.erase(pack_key);
+        }
+        if (id != 149 && id != 150) {
+            comparator_outputs_.erase(pack_key);
+            comparator_modes_.erase(pack_key);
         }
         if (state == kStateAir) {
             continue;
@@ -324,7 +448,7 @@ std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
                 } else if (is_normal_cube(neighbor_state)) {
                     power = std::max(power, strong_power_at(neighbor, std::nullopt));
                 } else {
-                    power = std::max(power, weak_power(neighbor_state, direction));
+                    power = std::max(power, weak_power(neighbor, neighbor_state, direction));
                 }
                 if (power == 15) {
                     break;
@@ -337,13 +461,80 @@ std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
             const bool on = id == 76;
             const bool should_be_off = torch_should_be_off(position, state);
             if (item.scheduled) {
-                const bool desired_on = !should_be_off;
-                if (desired_on != on) {
-                    apply_state(position,
-                                static_cast<std::uint16_t>(((desired_on ? 76 : 75) << 4) | meta));
+                if (on && should_be_off) {
+                    apply_state(position, static_cast<std::uint16_t>((75 << 4) | meta));
+                    if (torch_burned_out(position, static_cast<std::uint64_t>(now), true)) {
+                        schedule_update(position, 76, 160);
+                    }
+                } else if (!on && !should_be_off &&
+                           !torch_burned_out(position, static_cast<std::uint64_t>(now), false)) {
+                    apply_state(position, static_cast<std::uint16_t>((76 << 4) | meta));
                 }
             } else if (on == should_be_off) {
                 schedule_update(position, 76, 2);
+            }
+            continue;
+        }
+        if (id == 93 || id == 94) {
+            const auto first_seen = repeater_seen_.insert(pack_key).second;
+            const bool locked = diode_side_power(position, state, true) > 0;
+            const bool desired_powered = diode_input_power(position, state) > 0;
+            const bool powered = id == 94;
+            if (item.scheduled) {
+                if (locked) {
+                    continue;
+                }
+                if (powered && !desired_powered) {
+                    apply_state(position, static_cast<std::uint16_t>((93 << 4) | meta));
+                } else if (!powered) {
+                    apply_state(position, static_cast<std::uint16_t>((94 << 4) | meta));
+                    if (!desired_powered) {
+                        const auto delay_ticks = static_cast<std::int64_t>(
+                            repeater_delay_ticks(repeater_delay_from_meta(meta)));
+                        schedule_update(position, 93, delay_ticks);
+                    }
+                }
+            } else if (!locked && desired_powered != powered &&
+                       !diode_pending(position, 93)) {
+                const auto delay_ticks =
+                    first_seen ? std::int64_t{1}
+                               : static_cast<std::int64_t>(
+                                     repeater_delay_ticks(repeater_delay_from_meta(meta)));
+                schedule_update(position, 93, delay_ticks);
+            }
+            continue;
+        }
+        if (id == 149 || id == 150) {
+            const bool subtract = (meta & 0x04U) != 0;
+            const auto rear = diode_input_power(position, state);
+            const auto side = diode_side_power(position, state, false);
+            const auto desired_output = comparator_output(
+                rear, side, subtract ? ComparatorMode::subtract : ComparatorMode::compare);
+            const bool desired_powered = comparator_should_be_powered(rear, side);
+            const auto previous_output = comparator_output_at(position);
+            const auto mode_bits = static_cast<std::uint8_t>(meta & 0x07U);
+            const auto mode_it = comparator_modes_.find(pack_key);
+            const bool first_seen = mode_it == comparator_modes_.end();
+            const bool mode_changed = !first_seen && mode_it->second != mode_bits;
+            comparator_modes_[pack_key] = mode_bits;
+            const bool powered = id == 150 || (meta & 0x08U) != 0;
+            if (item.scheduled || mode_changed) {
+                comparator_outputs_[pack_key] = desired_output;
+                const auto new_meta = static_cast<std::uint8_t>(
+                    (meta & 0x07U) | (desired_powered ? 0x08U : 0x00U));
+                const auto desired_state =
+                    static_cast<std::uint16_t>((149 << 4) | new_meta);
+                const bool state_changed =
+                    world_.block_at(position.x, position.y, position.z) != desired_state;
+                if (state_changed) {
+                    apply_state(position, desired_state);
+                }
+                if (state_changed || mode_changed || previous_output != desired_output) {
+                    enqueue_neighborhood(position);
+                }
+            } else if ((previous_output != desired_output || powered != desired_powered) &&
+                       !diode_pending(position, 149)) {
+                schedule_update(position, 149, first_seen ? 1 : 2);
             }
             continue;
         }

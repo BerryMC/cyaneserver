@@ -446,6 +446,22 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
                                             static_cast<std::uint16_t>((cid << 4) | other_open));
                 }
                 toggle_bit = 0x4;
+            } else if (cid == 93 || cid == 94) {
+                const auto meta = world::state_meta(clicked_state);
+                const auto delay = 1U + ((meta >> 2U) & 3U);
+                const auto next_delay = (delay & 3U) + 1U;
+                const auto new_meta = static_cast<std::uint16_t>((meta & 0x03U) |
+                                                                 ((next_delay - 1U) << 2U));
+                set_block_and_broadcast(cx, cy, cz,
+                                        static_cast<std::uint16_t>((cid << 4) | new_meta));
+                return true;
+            } else if (cid == 149 || cid == 150) {
+                const auto new_meta = world::state_meta(clicked_state) ^ 0x4U;
+                set_block_and_broadcast(cx, cy, cz,
+                                        static_cast<std::uint16_t>(
+                                            (static_cast<std::uint16_t>(cid) << 4) | new_meta));
+                send_block_sound(cx, cy, cz, cid, (new_meta & 0x4U) != 0);
+                return true;
             }
             if (toggle_bit != 0) {
                 const auto new_meta = world::state_meta(clicked_state) ^ toggle_bit;
@@ -637,7 +653,7 @@ void Connection::break_unsupported_neighbors(std::int32_t x, std::int32_t y, std
     if (context_.world == nullptr) {
         return;
     }
-    // 六个方向：只有支撑指向 (x,y,z) 的按钮/拉杆会掉（vanilla 邻接更新里同判）
+    // 六个方向：只有支撑指向 (x,y,z) 的按钮/拉杆/红石火把会掉（vanilla 邻接更新里同判）
     static constexpr std::array<world::BlockFaceDelta, 6> kNeighbors{{{-1, 0, 0}, {1, 0, 0},
                                                                       {0, -1, 0}, {0, 1, 0},
                                                                       {0, 0, -1}, {0, 0, 1}}};
@@ -647,7 +663,8 @@ void Connection::break_unsupported_neighbors(std::int32_t x, std::int32_t y, std
         const std::int32_t nz = z + offset.dz;
         const auto state = context_.world->block_at(nx, ny, nz);
         const auto id = world::block_id(state);
-        if (!world::is_button(id) && !world::is_lever(id)) {
+        if (!world::is_button(id) && !world::is_lever(id) &&
+            !world::is_redstone_torch(id)) {
             continue;
         }
         // 只处理支撑正好是破坏点 (x,y,z) 的那些方块

@@ -6,7 +6,7 @@
 
 namespace cyane::world {
 
-// 可切换方块（按钮/拉杆/门/活板门/栅栏门）的开关音效。
+// 可切换方块（按钮/拉杆/门/活板门/栅栏门/比较器）的开关音效。
 //
 // 线上格式用 id：1.12.2 的 Named Sound Effect (0x49) 首字段是 SoundEffect 注册表 id（VarInt），
 // 不是名字。注册表按 SoundEvent.b() 的名字顺序从 0 编号（客户端 qf/qe 与服务端 SoundEffect 两侧
@@ -72,6 +72,10 @@ struct ToggleSound {
             return ToggleSound{.on = "block.iron_trapdoor.open",
                                .off = "block.iron_trapdoor.close", .on_id = 53, .off_id = 52,
                                .radius = 64, .on_predicted = true, .off_predicted = true};
+        case 149: case 150:  // 比较器模式切换
+            return ToggleSound{.on = "block.comparator.click", .off = "block.comparator.click",
+                               .on_id = 20, .off_id = 20, .volume = 0.3f, .on_pitch = 0.55f,
+                               .off_pitch = 0.5f};
         case 143:  // 木按钮
             return ToggleSound{.on = "block.wood_button.click_on",
                                .off = "block.wood_button.click_off", .on_id = 125, .off_id = 124,

@@ -160,6 +160,10 @@ struct BlockFaceDelta {
     return block_id == 69;
 }
 
+[[nodiscard]] constexpr bool is_redstone_torch(std::uint16_t block_id) noexcept {
+    return block_id == 75 || block_id == 76;
+}
+
 // 附着型方块（按钮/拉杆）meta 低 3 位 = FACING（EnumDirection，由支撑方块指向自身；
 // BlockButtonAbstract.fromLegacyData：0=下 1=东 2=西 3=南 4=北 5=上）。
 // 返回从自身指向支撑方块的偏移——支撑方块没了，该方块就该掉落。

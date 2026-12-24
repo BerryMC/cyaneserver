@@ -72,6 +72,10 @@ struct HarvestRule {
         case 82: return {{337, 0, 4}};           // 黏土块 → 4 黏土球
         case 30: return {{32, 0, 1}};            // 蛛网 → 线
         case 55: return {{331, 0, 1}};           // 红石线 → 红石
+        case 75: case 76: return {{76, 0, 1}};   // 红石火把（灭/亮）→ 红石火把
+        case 93: case 94: return {{356, 0, 1}};  // 中继器（未激活/激活）→ 中继器
+        case 124: return {{123, 0, 1}};          // 点亮红石灯 → 红石灯
+        case 149: case 150: return {{404, 0, 1}};  // 比较器 → 比较器
         case 63: return {{323, 0, 1}};           // 告示牌（立）→ 牌
         case 68: return {{323, 0, 1}};           // 告示牌（墙）
         case 26: return {{355, static_cast<std::int16_t>(meta), 1}};  // 床 → 床物品

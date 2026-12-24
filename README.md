@@ -13,7 +13,7 @@ cmake --build build -j
 ./build/cyane
 ```
 
-单元测试（577 项）：`cmake --build build -j4 && ./build/cyane_tests`
+单元测试（584 项）：`cmake --build build -j4 && ./build/cyane_tests`
 
 ## 目标
 
@@ -92,7 +92,7 @@ C++23（clang）· CMake 3.25+ · lld · zlib-ng · OpenSSL · liburing · 内�
 - **种子系统**：`config/server.toml` 的 `seed`（空=随机、数字=直取、文本=Java `String.hashCode`），持久化到 `level.dat` 的 `RandomSeed`，`/seed` 动态读取。
 - **旁观者模式与动作同步**：`PlayerInfo` 动作序号对齐原版枚举（更新游戏模式=action 1，含广播给自己）；旁观者无敌/禁交互，切换时对他人销毁/重建自身实体；潜行/疾跑经 `EntityMetadata`（index 0，serializer 1）广播；破坏方块发射 `WorldEvent 2001` 粒子，挖掘裂纹动画按原版计时广播 `BlockBreakAnimation`。
 - **方块交互**：破坏/放置/碰撞检测/回滚，创造/生存模式。
-- **红石运行期（首版）**：World 变更观察 + 邻居更新队列 + 原版延迟调度；支持红石线（功率衰减与强电经普通方块传导）、拉杆/按钮/红石块/红石火把（2 tick 反相）、红石灯（4 tick 熄灭）、木门/铁门/活板门/栅栏门受电开关与手动状态保留。三维度独立 tick 并按维度广播；按钮回弹（石 20 / 木 30 tick）支持三维度。中继器/比较器/活塞/观察者/压力板暂未接入运行期。
+- **红石运行期**：World 变更观察 + 邻居更新队列 + 原版延迟调度；支持红石线（功率衰减与强电经普通方块传导）、拉杆/按钮/红石块、红石火把（2 tick 反相、60 tick 内 8 次翻转烧毁并 160 tick 恢复）、红石灯（4 tick 熄灭）、木门/铁门/活板门/栅栏门受电开关与手动状态保留；中继器（1–4 档 2–8 tick 延迟、侧向锁定、短脉冲延长、右键调档）、比较器（比较/减法模式、2 tick 延迟、侧输入、1–15 输出强度、右键切模式）。三维度独立 tick 并按维度广播；按钮回弹（石 20 / 木 30 tick）支持三维度；火把/按钮/拉杆悬空支撑破坏掉落与红石元件掉落映射已补齐。活塞/观察者/压力板/探测铁轨/阳光传感器/绊线，以及比较器读取容器与物品展示框尚未接入运行期；比较器输出强度暂为运行期状态，区块重载后需一次相邻更新重新计算。
 - **GameRules / 进度**：`spawnRadius` 接入原版 `getRandomizedSpawnPoint` 随机出生偏移；`announceAdvancements` / `recipe_unlocked` 级联与进度奖励（经验、配方解锁）已接入；`doTileDrops`、`keepInventory`、`doMobSpawning`、`doDaylightCycle`、`doWeatherCycle`、`mobGriefing` 等既有规则继续生效。
 - **容器**：箱子、工作台、熔炉（含持久化存储与 shift-click 转移）。
 - **物品栏**：46 槽背包、点击事务、创造物品修改。
@@ -120,7 +120,7 @@ cmake --build build -j4
 
 另外建议装 `ninja` 后改用 `-G Ninja`，比 Make 并行调度更高效。
 
-迭代时尽量只跑相关用例，避免每次等待全部 577 项：
+迭代时尽量只跑相关用例，避免每次等待全部 584 项：
 
 ```bash
 CYANE_TEST_FILTER=light ./build/cyane_tests       # 名字包含 light 的用例
