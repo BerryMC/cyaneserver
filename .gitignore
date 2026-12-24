@@ -1,20 +1,22 @@
-# 参考 jar：本机专用，不入库、不分发
+# 参考 jar / 反编译资源：本机专用，不入库、不分发
 net/*
 jars/
 *.patch
 
-# 构建产物
-build*/
-!assets/minecraft/advancements/recipes/building_blocks/
-out/
-cmake-build-*/
-compile_commands.json
-logs/
-# 源码根目录内的 CMake 生成物（应使用 build/ 目录构建）
-CMakeFiles/
-CMakeCache.txt
-cmake_install.cmake
+# 构建产物：全部锚定到仓库根目录，避免误伤 building_blocks 等路径
+/build*/
+/out/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
 /Makefile
+/compile_commands.json
+/CMakeUserPresets.json
+/.ninja_deps
+/.ninja_log
+*.pch
+*.gch
 
 # 生成物（由 tools/ 重建，不入库）
 java/build/
@@ -22,15 +24,41 @@ java/build/
 *.jar
 !jars/.gitkeep
 
-# 运行时状态（不入库）
-config/ops.json
-config/*.local.toml
-player_data/*
-/world/
-world/*
+# 本地运行态（server 启动会自动重建，不入库）
+/world*/
+/logs/
+/crash-reports/
+/debug/
+/timings/
+/player_data/
+/config/ops.json
+/config/*.local.toml
+/ops.json
+/usercache.json
+/usernamecache.json
+/banned-players.json
+/banned-ips.json
+/whitelist.json
+/server.properties
+/eula.txt
+/session.lock
+
+# 本地调试 / 崩溃产物
+/core
+/core.*
+/hs_err_pid*
+/replay_pid*
+/vgcore.*
+/perf.data*
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+
 # 编辑器 / 系统
 .vscode/
 .idea/
+.clangd/
 .cache/
 .zcodeignore
 *.swp
