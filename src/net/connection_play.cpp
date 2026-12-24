@@ -92,6 +92,9 @@ bool Connection::handle_play_inner(std::int32_t packet_id, ByteSpan payload) {
     if (packet_id == proto::play_sb::kRecipeDisplayed) {
         return handle_play_recipe_info(payload);
     }
+    if (packet_id == proto::play_sb::kAdvancementTab) {
+        return handle_play_advancement_tab(payload);
+    }
     // 已知但暂无游戏逻辑的 serverbound 包：静默接受，避免日志刷屏
     switch (packet_id) {
         case proto::play_sb::kSettings:                  // 客户端设置（视距/语言/皮肤部件）

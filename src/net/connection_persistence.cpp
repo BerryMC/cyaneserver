@@ -149,6 +149,7 @@ void Connection::trigger_advancements(
                 if (criterion.trigger == event_trigger &&
                     game::advancement::detail::trigger_matches(criterion, event_context) &&
                     advancement_progress_.grant_criterion(definition, name)) {
+                    advancement_progress_changed_.insert(definition.id);
                     granted = true;
                 }
             }
@@ -185,6 +186,7 @@ void Connection::trigger_advancements(
                     send_packet(proto::play_cb::kChatMessage, chat.data());
                 }
             }
+            ensure_advancement_visibility(definition.id);
         }
     };
 
@@ -197,6 +199,11 @@ void Connection::trigger_advancements(
         game::advancement::detail::EventContext recipe_event;
         recipe_event.recipe = recipe;
         grant_event("minecraft:recipe_unlocked", recipe_event);
+    }
+    if (!advancement_info_initialized_) {
+        initialize_advancement_info();
+    } else {
+        flush_advancement_info();
     }
 }
 

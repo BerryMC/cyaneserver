@@ -246,7 +246,11 @@ CYANE_TEST(integration_login_start_enters_world) {
     }
     bool saw_recipe_add = false;
     bool saw_stick_recipe = false;
-    for (int i = 0; i < 20000 && !saw_stick_recipe; ++i) {
+    bool saw_advancement_info = false;
+    bool saw_stick_advancement = false;
+    for (int i = 0; i < 20000 &&
+                    !(saw_stick_recipe && saw_advancement_info && saw_stick_advancement);
+         ++i) {
         auto packet = client->receive_compressed_packet();
         if (!packet) {
             break;
@@ -258,6 +262,16 @@ CYANE_TEST(integration_login_start_enters_world) {
         }
         if (id == cyane::proto::play_cb::kKeepAlive) {
             respond_keepalive(pr);
+            continue;
+        }
+        if (id == cyane::proto::play_cb::kAdvancements) {
+            saw_advancement_info = true;
+            (void)pr.boolean();
+            const std::string_view payload{
+                reinterpret_cast<const char*>(packet->data()), packet->size()};
+            if (payload.find("minecraft:recipes/misc/stick") != std::string_view::npos) {
+                saw_stick_advancement = true;
+            }
             continue;
         }
         if (id != cyane::proto::play_cb::kUnlockRecipes) {
@@ -279,6 +293,8 @@ CYANE_TEST(integration_login_start_enters_world) {
     }
     CYANE_CHECK(saw_recipe_add);
     CYANE_CHECK(saw_stick_recipe);
+    CYANE_CHECK(saw_advancement_info);
+    CYANE_CHECK(saw_stick_advancement);
 }
 
 CYANE_TEST(integration_old_protocol_gets_outdated_message) {

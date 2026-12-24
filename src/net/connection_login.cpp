@@ -142,6 +142,7 @@ void Connection::finish_login(Uuid uuid) {
     send_recipe_book_init();
     send_world_state();
     send_initial_teleport();
+    initialize_advancement_info();
     register_in_hub();
 }
 

@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -97,6 +98,9 @@ struct DisplayDefinition {
     bool show_toast{true};
     bool announce_to_chat{true};
     bool hidden{false};
+    // AdvancementTreeNode.layout 计算出的树坐标（服务端发送给客户端）
+    float x{0.0F};
+    float y{0.0F};
 };
 
 struct CriterionDefinition {
@@ -546,6 +550,227 @@ struct EventContext {
     return false;
 }
 
+// 逐行移植 AdvancementTreeNode：为每个有 display 的进度树计算 x/y
+class AdvancementLayoutNode {
+public:
+    using Definitions = std::map<std::string, AdvancementDefinition>;
+
+    AdvancementLayoutNode(std::string id, AdvancementLayoutNode* parent,
+                          AdvancementLayoutNode* sibling, int index, int x,
+                          const std::map<std::string, std::vector<std::string>>& children,
+                          Definitions& definitions)
+        : id_{std::move(id)}, parent_{parent}, sibling_{sibling}, index_{index}, x_{x},
+          children_map_{&children}, definitions_{&definitions} {
+        ancestor_ = this;
+        y_ = -1.0F;
+        AdvancementLayoutNode* previous = nullptr;
+        if (const auto it = children.find(id_); it != children.end()) {
+            for (const auto& child : it->second) {
+                previous = build_subtree(child, previous);
+            }
+        }
+    }
+
+    void layout() {
+        first_walk();
+        const float min_y = second_walk(0.0F, 0, y_);
+        if (min_y < 0.0F) {
+            third_walk(-min_y);
+        }
+        update_position();
+    }
+
+private:
+    [[nodiscard]] bool is_displayed(const std::string& id) const {
+        const auto it = definitions_->find(id);
+        return it != definitions_->end() && it->second.display.has_value();
+    }
+
+    AdvancementLayoutNode* build_subtree(const std::string& id, AdvancementLayoutNode* previous) {
+        if (is_displayed(id)) {
+            auto node = std::make_unique<AdvancementLayoutNode>(
+                id, this, previous, static_cast<int>(children_.size()) + 1, x_ + 1,
+                *children_map_, *definitions_);
+            auto* raw = node.get();
+            children_.push_back(std::move(node));
+            return raw;
+        }
+        if (const auto it = children_map_->find(id); it != children_map_->end()) {
+            for (const auto& child : it->second) {
+                previous = build_subtree(child, previous);
+            }
+        }
+        return previous;
+    }
+
+    void first_walk() {
+        if (children_.empty()) {
+            y_ = sibling_ != nullptr ? sibling_->y_ + 1.0F : 0.0F;
+            return;
+        }
+        AdvancementLayoutNode* last = nullptr;
+        for (auto& child : children_) {
+            child->first_walk();
+            last = child->apportion(last == nullptr ? child.get() : last);
+        }
+        execute_shifts();
+        const float middle = (children_.front()->y_ + children_.back()->y_) / 2.0F;
+        if (sibling_ != nullptr) {
+            y_ = sibling_->y_ + 1.0F;
+            mod_ = y_ - middle;
+        } else {
+            y_ = middle;
+        }
+    }
+
+    [[nodiscard]] float second_walk(float shift, int depth, float min_y) {
+        y_ += shift;
+        x_ = depth;
+        min_y = std::min(min_y, y_);
+        for (auto& child : children_) {
+            min_y = child->second_walk(shift + mod_, depth + 1, min_y);
+        }
+        return min_y;
+    }
+
+    void third_walk(float offset) {
+        y_ += offset;
+        for (auto& child : children_) {
+            child->third_walk(offset);
+        }
+    }
+
+    void execute_shifts() {
+        float shift = 0.0F;
+        float change = 0.0F;
+        for (std::size_t i = children_.size(); i-- > 0;) {
+            auto& child = *children_[i];
+            child.y_ += shift;
+            child.mod_ += shift;
+            change += child.change_;
+            shift += child.shift_ + change;
+        }
+    }
+
+    [[nodiscard]] AdvancementLayoutNode* first_child() {
+        return thread_ != nullptr ? thread_ : (children_.empty() ? nullptr : children_.front().get());
+    }
+
+    [[nodiscard]] AdvancementLayoutNode* last_child() {
+        return thread_ != nullptr ? thread_ : (children_.empty() ? nullptr : children_.back().get());
+    }
+
+    [[nodiscard]] bool contains_child(AdvancementLayoutNode* node) const {
+        for (const auto& child : children_) {
+            if (child.get() == node) return true;
+        }
+        return false;
+    }
+
+    AdvancementLayoutNode* apportion(AdvancementLayoutNode* node_in) {
+        if (sibling_ == nullptr) {
+            return node_in;
+        }
+        AdvancementLayoutNode* left = this;
+        AdvancementLayoutNode* left_outer = this;
+        AdvancementLayoutNode* right = sibling_;
+        AdvancementLayoutNode* right_outer = parent_->children_.front().get();
+        float left_shift = mod_;
+        float left_outer_shift = mod_;
+        float right_shift = right->mod_;
+        float right_outer_shift = right_outer->mod_;
+        while (right->last_child() != nullptr && left->first_child() != nullptr) {
+            right = right->last_child();
+            left = left->first_child();
+            right_outer = right_outer->first_child();
+            left_outer = left_outer->last_child();
+            left_outer->ancestor_ = this;
+            const float overlap = right->y_ + right_shift - (left->y_ + left_shift) + 1.0F;
+            if (overlap > 0.0F) {
+                right->get_ancestor(this, node_in)->move_subtree(this, overlap);
+                left_shift += overlap;
+                left_outer_shift += overlap;
+            }
+            right_shift += right->mod_;
+            left_shift += left->mod_;
+            right_outer_shift += right_outer->mod_;
+            left_outer_shift += left_outer->mod_;
+        }
+        if (right->last_child() != nullptr && left_outer->last_child() == nullptr) {
+            left_outer->thread_ = right->last_child();
+            left_outer->mod_ += right_shift - left_outer_shift;
+        } else {
+            if (left->first_child() != nullptr && right_outer->first_child() == nullptr) {
+                right_outer->thread_ = left->first_child();
+                right_outer->mod_ += left_shift - right_outer_shift;
+            }
+            node_in = this;
+        }
+        return node_in;
+    }
+
+    void move_subtree(AdvancementLayoutNode* node, float shift) {
+        const float index_delta = static_cast<float>(node->index_ - index_);
+        if (index_delta != 0.0F) {
+            node->change_ -= shift / index_delta;
+            change_ += shift / index_delta;
+        }
+        node->shift_ += shift;
+        node->y_ += shift;
+        node->mod_ += shift;
+    }
+
+    [[nodiscard]] AdvancementLayoutNode* get_ancestor(AdvancementLayoutNode* node,
+                                                       AdvancementLayoutNode* fallback) {
+        if (ancestor_ != nullptr && node->parent_ != nullptr &&
+            node->parent_->contains_child(ancestor_)) {
+            return ancestor_;
+        }
+        return fallback;
+    }
+
+    void update_position() {
+        auto it = definitions_->find(id_);
+        if (it != definitions_->end() && it->second.display) {
+            it->second.display->x = static_cast<float>(x_);
+            it->second.display->y = y_;
+        }
+        for (auto& child : children_) {
+            child->update_position();
+        }
+    }
+
+    std::string id_;
+    AdvancementLayoutNode* parent_{nullptr};
+    AdvancementLayoutNode* sibling_{nullptr};
+    int index_{0};
+    int x_{0};
+    float y_{0.0F};
+    float mod_{0.0F};
+    float change_{0.0F};
+    float shift_{0.0F};
+    AdvancementLayoutNode* ancestor_{nullptr};
+    AdvancementLayoutNode* thread_{nullptr};
+    std::vector<std::unique_ptr<AdvancementLayoutNode>> children_;
+    const std::map<std::string, std::vector<std::string>>* children_map_{nullptr};
+    Definitions* definitions_{nullptr};
+};
+
+inline void layout_advancements(std::map<std::string, AdvancementDefinition>& definitions) {
+    std::map<std::string, std::vector<std::string>> children;
+    for (const auto& [id, definition] : definitions) {
+        if (definition.parent) {
+            children[*definition.parent].push_back(id);
+        }
+    }
+    for (const auto& [id, definition] : definitions) {
+        if (!definition.display) continue;
+        if (definition.parent && definitions.contains(*definition.parent)) continue;
+        AdvancementLayoutNode root{id, nullptr, nullptr, 1, 0, children, definitions};
+        root.layout();
+    }
+}
+
 }  // namespace detail
 
 [[nodiscard]] inline std::optional<std::string> canonical_resource_location(std::string_view id) {
@@ -725,6 +950,7 @@ public:
 
     [[nodiscard]] AdvancementLoadReport load_directory(const std::filesystem::path& directory) {
         definitions_.clear();
+        children_.clear();
         AdvancementLoadReport report;
         std::error_code error;
         if (!std::filesystem::is_directory(directory, error)) {
@@ -774,6 +1000,12 @@ public:
             definitions_.insert_or_assign(parsed.definition->id, std::move(*parsed.definition));
             ++report.loaded;
         }
+        for (const auto& [id, definition] : definitions_) {
+            if (definition.parent) {
+                children_[*definition.parent].push_back(id);
+            }
+        }
+        detail::layout_advancements(definitions_);
         return report;
     }
 
@@ -786,9 +1018,15 @@ public:
 
     [[nodiscard]] const Definitions& all() const noexcept { return definitions_; }
     [[nodiscard]] std::size_t size() const noexcept { return definitions_.size(); }
+    [[nodiscard]] const std::vector<std::string>& children_of(std::string_view id) const {
+        static const std::vector<std::string> empty;
+        const auto it = children_.find(std::string{id});
+        return it == children_.end() ? empty : it->second;
+    }
 
 private:
     Definitions definitions_;
+    std::map<std::string, std::vector<std::string>> children_;
 };
 
 [[nodiscard]] inline std::string current_vanilla_timestamp() {

@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <array>
+#include <cmath>
 #include <set>
 #include <string>
 #include <string_view>
@@ -7,9 +8,13 @@
 
 #include "cyane/game/advancement.hpp"
 #include "cyane/item/crafting.hpp"
+#include "cyane/net/advancement_codec.hpp"
 #include "test_framework.hpp"
 
 using namespace cyane::game::advancement;
+namespace advancement_codec = cyane::net::advancement_codec;
+using cyane::ByteReader;
+using cyane::ByteWriter;
 
 namespace {
 
@@ -153,6 +158,128 @@ CYANE_TEST(recipe_book_unlock_rewards_map_to_vanilla_recipe_ids) {
         }
     }
     CYANE_CHECK_EQ(unique_recipes.size(), std::size_t{432});
+}
+
+CYANE_TEST(advancement_tree_layout_matches_vanilla_node_shape) {
+    const auto& fixture = vanilla_advancement_fixture();
+    CYANE_CHECK(fixture.report.errors.empty());
+    std::map<std::string, std::set<std::pair<float, float>>> positions_by_root;
+    std::map<std::string, int> count_by_root;
+    int display_count = 0;
+    for (const auto& [id, definition] : fixture.manager.all()) {
+        if (!definition.display) {
+            continue;
+        }
+        ++display_count;
+        CYANE_CHECK(std::isfinite(definition.display->x));
+        CYANE_CHECK(std::isfinite(definition.display->y));
+        const auto* root = &definition;
+        while (root->parent) {
+            const auto* parent = fixture.manager.find(*root->parent);
+            if (parent == nullptr) break;
+            root = parent;
+        }
+        positions_by_root[root->id].emplace(definition.display->x, definition.display->y);
+        ++count_by_root[root->id];
+    }
+    CYANE_CHECK_EQ(display_count, 55);
+    CYANE_CHECK_EQ(positions_by_root.size(), std::size_t{5});
+    for (const auto& [root, positions] : positions_by_root) {
+        CYANE_CHECK_EQ(positions.size(), static_cast<std::size_t>(count_by_root[root]));
+    }
+    const auto* story_root = fixture.manager.find("minecraft:story/root");
+    CYANE_CHECK(story_root != nullptr && story_root->display.has_value());
+    CYANE_CHECK_EQ(story_root->display->x, 0.0F);
+    const auto* mine_stone = fixture.manager.find("minecraft:story/mine_stone");
+    CYANE_CHECK(mine_stone != nullptr && mine_stone->display.has_value());
+    CYANE_CHECK_EQ(mine_stone->display->x, 1.0F);
+}
+
+CYANE_TEST(advancement_info_wire_encoding_matches_vanilla_layout) {
+    using namespace cyane::game::advancement;
+    AdvancementDefinition definition;
+    definition.id = "minecraft:test/adv";
+    definition.parent = "minecraft:story/root";
+    DisplayDefinition display;
+    display.icon = ItemIcon{"minecraft:stone", 1, std::nullopt};
+    display.title = *cyane::core::JsonValue::parse(R"("Title")");
+    display.description = *cyane::core::JsonValue::parse(R"({"translate":"desc"})");
+    display.background = "minecraft:textures/gui/advancements/backgrounds/stone.png";
+    display.frame = FrameType::Goal;
+    display.show_toast = true;
+    display.hidden = false;
+    display.x = 1.5F;
+    display.y = 2.0F;
+    definition.display = std::move(display);
+    definition.criteria.emplace("a", CriterionDefinition{"minecraft:inventory_changed", *cyane::core::JsonValue::parse("{}")});
+    definition.criteria.emplace("b", CriterionDefinition{"minecraft:inventory_changed", *cyane::core::JsonValue::parse("{}")});
+    definition.requirements = {{"a"}, {"b"}};
+
+    AdvancementProgress progress;
+    progress.update(definition);
+    CYANE_CHECK(progress.grant_criterion("a", "2026-12-25 02:00:00 +0800"));
+    CYANE_CHECK_EQ(advancement_codec::timestamp_millis("2026-12-25 02:00:00 +0800"), 1798135200000LL);
+    CYANE_CHECK_EQ(advancement_codec::timestamp_millis("not-a-date"), 0LL);
+
+    ByteWriter definition_bytes;
+    advancement_codec::write_definition(definition_bytes, definition);
+    ByteReader def_reader{definition_bytes.data()};
+    CYANE_CHECK(def_reader.boolean().value_or(false));
+    CYANE_CHECK_EQ(def_reader.string().value_or(""), std::string{"minecraft:story/root"});
+    CYANE_CHECK(def_reader.boolean().value_or(false));
+    CYANE_CHECK_EQ(def_reader.string().value_or(""), std::string{R"({"text":"Title"})"});
+    CYANE_CHECK_EQ(def_reader.string().value_or(""), std::string{R"({"translate":"desc"})"});
+    CYANE_CHECK_EQ(def_reader.i16().value_or(-1), 1);
+    CYANE_CHECK_EQ(def_reader.u8().value_or(0), 1);
+    CYANE_CHECK_EQ(def_reader.i16().value_or(-1), 1);
+    CYANE_CHECK_EQ(def_reader.u8().value_or(1), 0);
+    CYANE_CHECK_EQ(def_reader.varint().value_or(-1), 2);  // Goal
+    CYANE_CHECK_EQ(def_reader.i32().value_or(-1), 3);     // background | show_toast
+    CYANE_CHECK_EQ(def_reader.string().value_or(""),
+                   std::string{"minecraft:textures/gui/advancements/backgrounds/stone.png"});
+    CYANE_CHECK_EQ(def_reader.f32().value_or(0.0F), 1.5F);
+    CYANE_CHECK_EQ(def_reader.f32().value_or(0.0F), 2.0F);
+    CYANE_CHECK_EQ(def_reader.varint().value_or(-1), 2);
+    CYANE_CHECK_EQ(def_reader.string().value_or(""), std::string{"a"});
+    CYANE_CHECK_EQ(def_reader.string().value_or(""), std::string{"b"});
+    CYANE_CHECK_EQ(def_reader.varint().value_or(-1), 2);
+    CYANE_CHECK_EQ(def_reader.varint().value_or(-1), 1);
+    CYANE_CHECK_EQ(def_reader.string().value_or(""), std::string{"a"});
+    CYANE_CHECK_EQ(def_reader.varint().value_or(-1), 1);
+    CYANE_CHECK_EQ(def_reader.string().value_or(""), std::string{"b"});
+    CYANE_CHECK(def_reader.empty());
+
+    ByteWriter progress_bytes;
+    advancement_codec::write_progress(progress_bytes, progress);
+    ByteReader progress_reader{progress_bytes.data()};
+    CYANE_CHECK_EQ(progress_reader.varint().value_or(-1), 2);
+    CYANE_CHECK_EQ(progress_reader.string().value_or(""), std::string{"a"});
+    CYANE_CHECK(progress_reader.boolean().value_or(false));
+    CYANE_CHECK_EQ(progress_reader.i64().value_or(0), 1798135200000LL);
+    CYANE_CHECK_EQ(progress_reader.string().value_or(""), std::string{"b"});
+    CYANE_CHECK(!progress_reader.boolean().value_or(true));
+    CYANE_CHECK(progress_reader.empty());
+
+    const std::array<const AdvancementDefinition*, 0> no_added{};
+    const std::array<std::string_view, 1> removed{"minecraft:removed/adv"};
+    const std::array<advancement_codec::ProgressEntry, 1> updates{
+        advancement_codec::ProgressEntry{&definition, &progress}};
+    ByteWriter info_bytes;
+    advancement_codec::write_info(info_bytes, false, no_added, removed, updates);
+    ByteReader info_reader{info_bytes.data()};
+    CYANE_CHECK(!info_reader.boolean().value_or(true));
+    CYANE_CHECK_EQ(info_reader.varint().value_or(-1), 0);
+    CYANE_CHECK_EQ(info_reader.varint().value_or(-1), 1);
+    CYANE_CHECK_EQ(info_reader.string().value_or(""), std::string{"minecraft:removed/adv"});
+    CYANE_CHECK_EQ(info_reader.varint().value_or(-1), 1);
+    CYANE_CHECK_EQ(info_reader.string().value_or(""), std::string{"minecraft:test/adv"});
+    CYANE_CHECK_EQ(info_reader.varint().value_or(-1), 2);
+    CYANE_CHECK_EQ(info_reader.string().value_or(""), std::string{"a"});
+    CYANE_CHECK(info_reader.boolean().value_or(false));
+    CYANE_CHECK_EQ(info_reader.i64().value_or(0), 1798135200000LL);
+    CYANE_CHECK_EQ(info_reader.string().value_or(""), std::string{"b"});
+    CYANE_CHECK(!info_reader.boolean().value_or(true));
+    CYANE_CHECK(info_reader.empty());
 }
 
 CYANE_TEST(advancement_vanilla_assets_load_and_parse_representative_definitions) {

@@ -327,7 +327,13 @@ private:
     [[nodiscard]] std::vector<std::string> unlock_recipes(
         std::span<const std::string> recipe_ids);
     [[nodiscard]] bool handle_play_recipe_info(ByteSpan payload);
+    [[nodiscard]] bool handle_play_advancement_tab(ByteSpan payload);
     [[nodiscard]] bool recipe_allowed(const item::Recipe& recipe) const;
+    void initialize_advancement_info();
+    [[nodiscard]] bool advancement_should_be_visible(std::string_view id) const;
+    [[nodiscard]] bool advancement_has_completed_descendant(std::string_view id) const;
+    void ensure_advancement_visibility(std::string_view id);
+    void flush_advancement_info();
     void capture_advancement_inventory_baseline();
     void trigger_inventory_changed();
     void trigger_advancements(
@@ -464,6 +470,12 @@ private:
     std::set<std::string> displayed_recipes_;
     bool recipe_book_gui_open_{false};
     bool recipe_book_filtering_{false};
+    std::set<std::string> visible_advancements_;
+    std::set<std::string> advancement_visibility_changed_;
+    std::set<std::string> advancement_progress_changed_;
+    bool advancement_first_sync_{true};
+    bool advancement_info_initialized_{false};
+    std::optional<std::string> selected_advancement_tab_;
     entity::Position player_pos_{};
     world::World* overworld_world_{nullptr};
     std::int32_t dimension_{0};

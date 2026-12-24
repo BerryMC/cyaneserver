@@ -13,7 +13,7 @@ cmake --build build -j
 ./build/cyane
 ```
 
-单元测试（586 项）：`cmake --build build -j4 && ./build/cyane_tests`
+单元测试（588 项）：`cmake --build build -j4 && ./build/cyane_tests`
 
 ## 目标
 
@@ -94,7 +94,8 @@ C++23（clang）· CMake 3.25+ · lld · zlib-ng · OpenSSL · liburing · 内�
 - **方块交互**：破坏/放置/碰撞检测/回滚，创造/生存模式。
 - **红石运行期**：World 变更观察 + 邻居更新队列 + 原版延迟调度；支持红石线（功率衰减与强电经普通方块传导）、拉杆/按钮/红石块、红石火把（2 tick 反相、60 tick 内 8 次翻转烧毁并 160 tick 恢复）、红石灯（4 tick 熄灭）、木门/铁门/活板门/栅栏门受电开关与手动状态保留；中继器（1–4 档 2–8 tick 延迟、侧向锁定、短脉冲延长、右键调档）、比较器（比较/减法模式、2 tick 延迟、侧输入、1–15 输出强度、右键切模式）。三维度独立 tick 并按维度广播；按钮回弹（石 20 / 木 30 tick）支持三维度；火把/按钮/拉杆悬空支撑破坏掉落与红石元件掉落映射已补齐。活塞/观察者/压力板/探测铁轨/阳光传感器/绊线，以及比较器读取容器与物品展示框尚未接入运行期；比较器输出强度暂为运行期状态，区块重载后需一次相邻更新重新计算。
 - **GameRules / 进度**：`spawnRadius` 接入原版 `getRandomizedSpawnPoint` 随机出生偏移；`announceAdvancements` / `recipe_unlocked` 级联与进度奖励（经验、配方解锁）已接入；`doTileDrops`、`keepInventory`、`doMobSpawning`、`doDaylightCycle`、`doWeatherCycle`、`mobGriefing` 等既有规则继续生效。
-- **配方书**：`UnlockRecipes`（INIT/ADD）在登录与配方解锁时同步，配方数字 ID 对齐原版 `CraftingManager.REGISTRY`（11 个动态特殊配方 + 432 个 JSON 字典序配方）；玩家 `.dat` 读写原版 `recipeBook` NBT（`recipes` / `toBeDisplayed` / `isGuiOpen` / `isFilteringCraftable`）；处理客户端 `RecipeInfo` 的 SHOWN/SETTINGS 回报；`doLimitedCrafting` 已接入 2×2/3×3 合成结果判定。配方书自动摆放（`CraftRecipe`）、`/recipe` 命令及各进度客户端 `AdvancementInfo` 数据包仍待接入。
+- **配方书**：`UnlockRecipes`（INIT/ADD）在登录与配方解锁时同步，配方数字 ID 对齐原版 `CraftingManager.REGISTRY`（11 个动态特殊配方 + 432 个 JSON 字典序配方）；玩家 `.dat` 读写原版 `recipeBook` NBT（`recipes` / `toBeDisplayed` / `isGuiOpen` / `isFilteringCraftable`）；处理客户端 `RecipeInfo` 的 SHOWN/SETTINGS 回报；`doLimitedCrafting` 已接入 2×2/3×3 合成结果判定。配方书自动摆放（`CraftRecipe`）与 `/recipe` 命令仍待接入。
+- **进度同步**：`AdvancementManager` 按原版 `AdvancementTreeNode` 计算进度树 x/y 坐标；登录与进度变化时按原版可见性规则发送 `AdvancementInfo`（0x4D，含进度定义、标准/成就进度与首次同步标记），客户端据此显示进度界面与完成 toast；处理 `SeenAdvancements` 打开标签并回发 `SelectAdvancementsTab`。部分进度条件（如 `slept_in_bed` 等）与特殊放置路径的 `placed_block` 仍待补齐。
 - **容器**：箱子、工作台、熔炉（含持久化存储与 shift-click 转移）。
 - **物品栏**：46 槽背包、点击事务、创造物品修改。
 - **玩家持久化**：按 UUID 落盘位置/朝向/游戏模式/血量/46 格背包（`world/playerdata/<uuid>.dat`，**原版 gzip NBT 格式**，与原版服务器双向互通），登录恢复、断开保存。
@@ -121,7 +122,7 @@ cmake --build build -j4
 
 另外建议装 `ninja` 后改用 `-G Ninja`，比 Make 并行调度更高效。
 
-迭代时尽量只跑相关用例，避免每次等待全部 586 项：
+迭代时尽量只跑相关用例，避免每次等待全部 588 项：
 
 ```bash
 CYANE_TEST_FILTER=light ./build/cyane_tests       # 名字包含 light 的用例
