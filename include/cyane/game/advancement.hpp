@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -128,6 +129,75 @@ struct AdvancementParseResult {
 };
 
 namespace detail {
+
+[[nodiscard]] inline std::string serialize_json_value(const JsonValue& value) {
+    switch (value.type()) {
+        case JsonValue::Type::String:
+            return proto::json_string(value.as_string());
+        case JsonValue::Type::Number:
+            return std::format("{}", value.as_number());
+        case JsonValue::Type::Bool:
+            return value.as_bool() ? "true" : "false";
+        case JsonValue::Type::Null:
+            return "null";
+        case JsonValue::Type::Array: {
+            std::string out{"["};
+            bool first = true;
+            for (const auto& item : value.as_array()) {
+                if (!first) out.push_back(',');
+                first = false;
+                out += serialize_json_value(item);
+            }
+            out.push_back(']');
+            return out;
+        }
+        case JsonValue::Type::Object: {
+            std::vector<std::string_view> keys;
+            keys.reserve(value.as_object().size());
+            for (const auto& [key, unused] : value.as_object()) {
+                (void)unused;
+                keys.push_back(key);
+            }
+            std::ranges::sort(keys);
+            std::string out{"{"};
+            bool first = true;
+            for (const auto key : keys) {
+                if (!first) out.push_back(',');
+                first = false;
+                proto::append_json_string(out, key);
+                out.push_back(':');
+                out += serialize_json_value(*value.find(key));
+            }
+            out.push_back('}');
+            return out;
+        }
+    }
+    return "null";
+}
+
+[[nodiscard]] inline std::string chat_component_json(const JsonValue& value) {
+    if (value.is_string()) {
+        return std::string{"{\"text\":"} + proto::json_string(value.as_string()) + "}";
+    }
+    return serialize_json_value(value);
+}
+
+// 对应 PlayerAdvancements.grantCriterion 的公告：chat.type.advancement.<frame>
+[[nodiscard]] inline std::string advancement_announcement_json(
+    const AdvancementDefinition& definition, std::string_view player_name) {
+    if (!definition.display.has_value() || !definition.display->announce_to_chat) {
+        return {};
+    }
+    std::string out{"{\"translate\":"};
+    proto::append_json_string(
+        out, std::string{"chat.type.advancement."} + std::string{frame_name(definition.display->frame)});
+    out += ",\"with\":[{\"text\":";
+    proto::append_json_string(out, player_name);
+    out += "},";
+    out += chat_component_json(definition.display->title);
+    out += "]}";
+    return out;
+}
 
 [[nodiscard]] inline bool is_namespace_char(char c) noexcept {
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';

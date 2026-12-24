@@ -311,6 +311,7 @@ void Connection::refresh_crafting_result() {
 }
 
 void Connection::take_craft_result(bool all) {
+    bool recipe_unlocked = false;
     // 反复合成直到材料耗尽（all=true 时最多 64 次，防呆）
     for (int round = 0; round < (all ? 64 : 1); ++round) {
         const item::ItemStack result = inventory_.slot(0);
@@ -336,6 +337,20 @@ void Connection::take_craft_result(bool all) {
                 cursor_item_ = result;
             } else {
                 cursor_item_.count = static_cast<std::uint8_t>(cursor_item_.count + result.count);
+            }
+        }
+        // SlotCrafting.onTake：真正取走产物时才触发 recipe_unlocked
+        if (!recipe_unlocked && context_.crafting != nullptr) {
+            std::array<item::ItemStack, 4> cells{};
+            for (std::size_t i = 0; i < 4; ++i) {
+                cells[i] = inventory_.slot(1 + i);
+            }
+            if (const auto recipe = context_.crafting->find_2x2(cells);
+                recipe && !recipe->id.empty()) {
+                game::advancement::detail::EventContext event;
+                event.recipe = recipe->id;
+                trigger_advancements("minecraft:recipe_unlocked", event);
+                recipe_unlocked = true;
             }
         }
         // 消耗合成格各 1 个

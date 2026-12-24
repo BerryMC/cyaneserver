@@ -167,8 +167,20 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
         if (table_result_.empty()) {
             return;
         }
+        const auto unlock_recipe = [this]() {
+            if (context_.crafting == nullptr) {
+                return;
+            }
+            if (const auto recipe = context_.crafting->find(table_grid_, 3, 3);
+                recipe && !recipe->id.empty()) {
+                game::advancement::detail::EventContext event;
+                event.recipe = recipe->id;
+                trigger_advancements("minecraft:recipe_unlocked", event);
+            }
+        };
         const auto result = table_result_;
         if (mode == 1) {
+            unlock_recipe();
             consume_table_materials();
             const item::ItemStack leftover = give_item(result);
             if (!leftover.empty()) {
@@ -177,6 +189,7 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
         } else {
             const int total = static_cast<int>(cursor_item_.count) + static_cast<int>(result.count);
             if (cursor_item_.empty() || (cursor_item_.stacks_with(result) && total <= item::kMaxStack)) {
+                unlock_recipe();
                 consume_table_materials();
                 if (cursor_item_.empty()) {
                     cursor_item_ = result;

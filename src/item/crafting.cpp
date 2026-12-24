@@ -293,6 +293,7 @@ Result<void> CraftingRegistry::load_json_directory(const std::filesystem::path& 
             // 原版会跳过无法识别的配方（例如模组/未来版本的数据包），这里只记日志
             continue;
         }
+        recipe.id = "minecraft:" + file.stem().string();
         recipes_.push_back(std::move(recipe));
     }
     return {};

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "cyane/game/advancement.hpp"
+#include "cyane/item/crafting.hpp"
 #include "test_framework.hpp"
 
 using namespace cyane::game::advancement;
@@ -45,7 +46,90 @@ CriterionDefinition criterion_from_conditions(std::string trigger, std::string_v
     return CriterionDefinition{std::move(trigger), value.value_or(JsonValue::make_object({}))};
 }
 
+cyane::item::ItemStack stack_of(std::int16_t id, std::uint8_t count = 1) {
+    return cyane::item::ItemStack{id, count, 0};
+}
+
 }  // namespace
+
+CYANE_TEST(advancement_announcement_chat_component_matches_vanilla) {
+    const auto& fixture = vanilla_advancement_fixture();
+    const auto* task = fixture.manager.find("minecraft:story/mine_stone");
+    CYANE_CHECK(task != nullptr);
+    if (task != nullptr) {
+        const auto json = detail::advancement_announcement_json(*task, "Tester");
+        CYANE_CHECK(!json.empty());
+        const auto parsed = JsonValue::parse(json);
+        CYANE_CHECK(parsed.has_value());
+        if (parsed) {
+            CYANE_CHECK_EQ(parsed->get_string("translate"),
+                           std::string_view{"chat.type.advancement.task"});
+            const auto* with = parsed->get_array("with");
+            CYANE_CHECK(with != nullptr && with->size() == 2);
+            if (with != nullptr && with->size() == 2) {
+                CYANE_CHECK_EQ((*with)[0].get_string("text"), std::string_view{"Tester"});
+                CYANE_CHECK_EQ((*with)[1].get_string("translate"),
+                               std::string_view{"advancements.story.mine_stone.title"});
+            }
+        }
+    }
+
+    const auto* challenge = fixture.manager.find("minecraft:husbandry/bred_all_animals");
+    CYANE_CHECK(challenge != nullptr);
+    if (challenge != nullptr) {
+        const auto parsed = JsonValue::parse(detail::advancement_announcement_json(*challenge, "Tester"));
+        CYANE_CHECK(parsed.has_value());
+        if (parsed) {
+            CYANE_CHECK_EQ(parsed->get_string("translate"),
+                           std::string_view{"chat.type.advancement.challenge"});
+        }
+    }
+
+    const auto* root = fixture.manager.find("minecraft:story/root");
+    CYANE_CHECK(root != nullptr);
+    if (root != nullptr) {
+        CYANE_CHECK(detail::advancement_announcement_json(*root, "Tester").empty());
+    }
+
+    const auto silent = parse_definition_json(
+        "minecraft:test/silent",
+        R"({"display":{"icon":{"item":"minecraft:stone"},"title":"Plain Title","description":"d","announce_to_chat":false},"criteria":{"x":{"trigger":"minecraft:tick"}}})");
+    CYANE_CHECK(silent);
+    if (silent) {
+        CYANE_CHECK(detail::advancement_announcement_json(*silent.definition, "Tester").empty());
+    }
+}
+
+CYANE_TEST(advancement_recipe_unlocked_matches_crafting_registry_ids) {
+    cyane::item::CraftingRegistry registry;
+    const auto recipes_dir = vanilla_advancement_directory().parent_path() / "recipes";
+    const auto rc = registry.load_json_directory(recipes_dir);
+    CYANE_CHECK(rc.has_value());
+    CYANE_CHECK(registry.size() > 400);
+
+    std::array<cyane::item::ItemStack, 9> grid{};
+    grid[0] = stack_of(4);   // cobblestone
+    grid[1] = stack_of(4);
+    grid[2] = stack_of(4);
+    grid[4] = stack_of(280);  // stick
+    grid[7] = stack_of(280);
+    const auto recipe = registry.find(grid, 3, 3);
+    CYANE_CHECK(recipe.has_value());
+    if (!recipe) return;
+    CYANE_CHECK_EQ(recipe->id, std::string{"minecraft:stone_pickaxe"});
+
+    const auto& fixture = vanilla_advancement_fixture();
+    const auto* unlocked = fixture.manager.find("minecraft:recipes/tools/stone_pickaxe");
+    CYANE_CHECK(unlocked != nullptr);
+    if (unlocked == nullptr) return;
+    CYANE_CHECK_EQ(unlocked->rewards.recipes.size(), std::size_t{1});
+    CYANE_CHECK_EQ(unlocked->rewards.recipes[0], std::string{"minecraft:stone_pickaxe"});
+    const auto criterion = unlocked->criteria.find("has_the_recipe");
+    CYANE_CHECK(criterion != unlocked->criteria.end());
+    detail::EventContext event;
+    event.recipe = recipe->id;
+    CYANE_CHECK(detail::trigger_matches(criterion->second, event));
+}
 
 CYANE_TEST(advancement_vanilla_assets_load_and_parse_representative_definitions) {
     const auto& fixture = vanilla_advancement_fixture();

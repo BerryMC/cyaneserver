@@ -209,4 +209,5 @@ CYANE_TEST(vanilla_stone_pickaxe_recipe_matches) {
     const auto recipe = registry.find(grid, 3, 3);
     CYANE_CHECK(recipe.has_value());
     CYANE_CHECK_EQ(recipe->result_id, kPickaxe);
+    CYANE_CHECK_EQ(recipe->id, std::string{"minecraft:stone_pickaxe"});
 }

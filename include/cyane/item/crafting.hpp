@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <filesystem>
+#include <string>
 #include <string_view>
 
 #include "cyane/core/config.hpp"
@@ -36,6 +37,7 @@ struct Ingredient {
 // shaped：rows*cols 图案，在网格内平移对齐（含水平镜像），图案外格子必须为空。
 // shapeless：成分多重集匹配，忽略位置。
 struct Recipe {
+    std::string id;  // 资源位置，如 minecraft:stone_pickaxe；用于 recipe_unlocked / 配方书
     std::size_t rows{0};  // shaped 为 1..3；shapeless 为 0
     std::size_t cols{0};
     std::array<Ingredient, 9> grid{};  // shaped: 图案；shapeless: 成分列表

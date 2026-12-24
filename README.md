@@ -13,7 +13,7 @@ cmake --build build -j
 ./build/cyane
 ```
 
-单元测试（569 项）：`cmake --build build -j4 && ./build/cyane_tests`
+单元测试（571 项）：`cmake --build build -j4 && ./build/cyane_tests`
 
 ## 目标
 
@@ -118,7 +118,7 @@ cmake --build build -j4
 
 另外建议装 `ninja` 后改用 `-G Ninja`，比 Make 并行调度更高效。
 
-迭代时尽量只跑相关用例，避免每次等待全部 569 项：
+迭代时尽量只跑相关用例，避免每次等待全部 571 项：
 
 ```bash
 CYANE_TEST_FILTER=light ./build/cyane_tests       # 名字包含 light 的用例
