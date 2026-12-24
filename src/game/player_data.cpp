@@ -94,6 +94,33 @@ constexpr std::int32_t kDataVersion1343 = 1343;
     return v != nullptr ? *v : fallback;
 }
 
+[[nodiscard]] std::vector<std::string> string_list_get(const Value* value) {
+    std::vector<std::string> out;
+    if (value == nullptr) {
+        return out;
+    }
+    const auto* items = value->get_if<List>();
+    if (items == nullptr) {
+        return out;
+    }
+    out.reserve(items->size());
+    for (const auto& item : *items) {
+        if (const auto* text = item.get_if<std::string>(); text != nullptr) {
+            out.push_back(*text);
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] Value make_string_list(const std::vector<std::string>& values) {
+    List items;
+    items.reserve(values.size());
+    for (const auto& text : values) {
+        items.push_back(nbt::make_string(text));
+    }
+    return nbt::make_list(std::move(items));
+}
+
 // abilities 按 game_mode 派生（原版语义：创造=instabuild+mayfly+invulnerable，旁观=flying+mayfly）
 [[nodiscard]] Value make_abilities(std::uint8_t game_mode) {
     const bool creative = game_mode == proto::game_mode::kCreative;
@@ -155,6 +182,15 @@ constexpr std::int32_t kDataVersion1343 = 1343;
     }
     root.emplace_back("Inventory", nbt::make_list(std::move(inventory)));
     root.emplace_back("EnderItems", nbt::make_list(List{}));
+    {
+        Compound recipe_book;
+        recipe_book.emplace_back("isGuiOpen", Value{Tag::i8, static_cast<std::int8_t>(data.recipe_book_gui_open)});
+        recipe_book.emplace_back("isFilteringCraftable",
+                                 Value{Tag::i8, static_cast<std::int8_t>(data.recipe_book_filtering)});
+        recipe_book.emplace_back("recipes", make_string_list(data.recipe_book_recipes));
+        recipe_book.emplace_back("toBeDisplayed", make_string_list(data.recipe_book_displayed));
+        root.emplace_back("recipeBook", nbt::make_compound(std::move(recipe_book)));
+    }
 
     // UUIDLeast/UUIDMost（1.12.2 也写；读方以文件名 uuid 为准）
     const auto uuid = Uuid::parse(data.uuid_with_dashes);
@@ -348,6 +384,19 @@ PlayerData PlayerDataStore::load_or_default(std::string_view uuid_with_dashes,
                     data.inventory[*window] = stack;
                 }
             }
+        }
+        if (const auto* recipe_book = root->find("recipeBook");
+            recipe_book != nullptr && recipe_book->get_if<Compound>() != nullptr) {
+            if (const auto* gui = recipe_book->find("isGuiOpen");
+                gui != nullptr && gui->scalar().has_value()) {
+                data.recipe_book_gui_open = *gui->scalar() != 0;
+            }
+            if (const auto* filtering = recipe_book->find("isFilteringCraftable");
+                filtering != nullptr && filtering->scalar().has_value()) {
+                data.recipe_book_filtering = *filtering->scalar() != 0;
+            }
+            data.recipe_book_recipes = string_list_get(recipe_book->find("recipes"));
+            data.recipe_book_displayed = string_list_get(recipe_book->find("toBeDisplayed"));
         }
         return data;
     }

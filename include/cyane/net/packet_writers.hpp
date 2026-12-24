@@ -15,6 +15,8 @@
 
 namespace cyane::net::writers {
 
+enum class RecipeBookState : std::int32_t { init = 0, add = 1, remove = 2 };
+
 // 角度 float(度) → 1/256 圈的字节角
 [[nodiscard]] inline std::uint8_t angle_byte(float degrees) noexcept {
     return static_cast<std::uint8_t>(static_cast<int>(degrees * 256.0f / 360.0f) & 0xFF);
@@ -48,6 +50,26 @@ inline void write_world_event(ByteWriter& out, std::int32_t effect_id, std::int3
 // HeldItemChange (0x3A)：仅 1 字节热区栏槽位（0..8）
 inline void write_held_item_change(ByteWriter& out, std::uint8_t slot) {
     out.u8(slot);
+}
+
+// UnlockRecipes / RecipeBook (0x31)：enum state | bool guiOpen | bool filtering |
+// varint count + varint recipeIds；仅 INIT 追加 displayedCount + varint recipeIds。
+inline void write_recipe_book(ByteWriter& out, RecipeBookState state, bool gui_open,
+                              bool filtering, std::span<const std::int32_t> recipes,
+                              std::span<const std::int32_t> displayed = {}) {
+    out.varint(static_cast<std::int32_t>(state));
+    out.boolean(gui_open);
+    out.boolean(filtering);
+    out.varint(static_cast<std::int32_t>(recipes.size()));
+    for (const auto recipe : recipes) {
+        out.varint(recipe);
+    }
+    if (state == RecipeBookState::init) {
+        out.varint(static_cast<std::int32_t>(displayed.size()));
+        for (const auto recipe : displayed) {
+            out.varint(recipe);
+        }
+    }
 }
 
 // CollectItem (0x4B)：varint collected | varint collector | varint count

@@ -9,6 +9,7 @@
 
 #include "cyane/core/config.hpp"
 #include "cyane/game/server.hpp"
+#include "cyane/item/item_stack.hpp"
 #include "cyane/proto/frame.hpp"
 #include "cyane/proto/packet_ids.hpp"
 #include <atomic>
@@ -62,7 +63,8 @@ private:
                              std::string{extra} +
                              std::format("[server]\ntick_rate = 100\nmax_players = 12\n"
                                          "worker_threads = 1\nworld_dir = \"{}\"\n"
-                                         "[log]\nfile = \"\"\n", dir.string());
+                                         "player_data_dir = \"{}/playerdata\"\n"
+                                         "[log]\nfile = \"\"\n", dir.string(), dir.string());
     auto config = cyane::Config::parse(text);
     if (!config) {
         return nullptr;
@@ -170,7 +172,9 @@ CYANE_TEST(integration_login_start_enters_world) {
     }
     cyane::ByteReader reader{*response};
     const std::int32_t first_id = reader.varint().value_or(-1);
+    bool compression = false;
     if (first_id == cyane::proto::login_cb::kSetCompression) {
+        compression = true;
         (void)reader.varint();  // threshold
         response = client->receive_compressed_packet();
         if (!response) {
@@ -183,6 +187,20 @@ CYANE_TEST(integration_login_start_enters_world) {
     const std::string name = reader.string().value_or("");
     CYANE_CHECK_EQ(name, "Notch");
     CYANE_CHECK_EQ(uuid.size(), 36u);
+    const auto respond_keepalive = [&](cyane::ByteReader& pr) {
+        const auto id = pr.i64();
+        if (!id) {
+            return;
+        }
+        cyane::ByteWriter fields;
+        fields.i64(*id);
+        if (compression) {
+            (void)client->send_compressed_packet(cyane::proto::play_sb::kKeepAlive, fields.data());
+        } else {
+            (void)client->send_bytes(cyane::ByteSpan{
+                frame_with(cyane::proto::play_sb::kKeepAlive, fields)});
+        }
+    };
 
     // 进入 play：应看到 JoinGame、ChunkData、PlayerPositionLook，且不断开。
     // 区块按 tick 限流（2/tick @10Hz ≈ 20/s）在传送包之后陆续到达
@@ -199,6 +217,8 @@ CYANE_TEST(integration_login_start_enters_world) {
         const std::int32_t id = pr.varint().value_or(-1);
         if (id == cyane::proto::play_cb::kJoinGame) {
             saw_join_game = true;
+        } else if (id == cyane::proto::play_cb::kKeepAlive) {
+            respond_keepalive(pr);
         } else if (id == cyane::proto::play_cb::kChunkData) {
             saw_chunk = true;
         } else if (id == cyane::proto::play_cb::kPlayerPositionLook) {
@@ -212,6 +232,53 @@ CYANE_TEST(integration_login_start_enters_world) {
     CYANE_CHECK(saw_chunk);
     CYANE_CHECK(saw_position_look);
     CYANE_CHECK(!saw_disconnect);
+
+    // 创造模式放入橡木木板 → inventory_changed 进度奖励解锁 stick 配方 → UnlockRecipes ADD
+    cyane::ByteWriter creative;
+    creative.i16(36);  // 热区第一格
+    cyane::item::write_slot(creative, cyane::item::ItemStack{5, 64, 0});
+    if (compression) {
+        CYANE_CHECK(client->send_compressed_packet(
+            cyane::proto::play_sb::kCreativeInventoryAction, creative.data()));
+    } else {
+        CYANE_CHECK(client->send_bytes(cyane::ByteSpan{
+            frame_with(cyane::proto::play_sb::kCreativeInventoryAction, creative)}));
+    }
+    bool saw_recipe_add = false;
+    bool saw_stick_recipe = false;
+    for (int i = 0; i < 20000 && !saw_stick_recipe; ++i) {
+        auto packet = client->receive_compressed_packet();
+        if (!packet) {
+            break;
+        }
+        cyane::ByteReader pr{*packet};
+        const auto id = pr.varint().value_or(-1);
+        if (id == cyane::proto::play_cb::kDisconnect) {
+            break;
+        }
+        if (id == cyane::proto::play_cb::kKeepAlive) {
+            respond_keepalive(pr);
+            continue;
+        }
+        if (id != cyane::proto::play_cb::kUnlockRecipes) {
+            continue;
+        }
+        const auto state = pr.varint().value_or(-1);
+        (void)pr.boolean();
+        (void)pr.boolean();
+        const auto count = pr.varint().value_or(0);
+        for (std::int32_t j = 0; j < count; ++j) {
+            const auto recipe_id = pr.varint().value_or(-1);
+            if (state == 1) {
+                saw_recipe_add = true;
+                if (recipe_id == 393) {  // minecraft:stick
+                    saw_stick_recipe = true;
+                }
+            }
+        }
+    }
+    CYANE_CHECK(saw_recipe_add);
+    CYANE_CHECK(saw_stick_recipe);
 }
 
 CYANE_TEST(integration_old_protocol_gets_outdated_message) {

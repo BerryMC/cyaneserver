@@ -139,6 +139,7 @@ add_library(cyane_net
   src/net/connection_mobs.cpp
   src/net/connection_persistence.cpp
   src/net/connection_experience.cpp
+  src/net/connection_recipe_book.cpp
   src/net/mob_manager.cpp
   src/net/block_ticks.cpp
   src/net/projectile_manager.cpp

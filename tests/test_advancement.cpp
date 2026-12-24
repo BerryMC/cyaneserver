@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <array>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -129,6 +130,29 @@ CYANE_TEST(advancement_recipe_unlocked_matches_crafting_registry_ids) {
     detail::EventContext event;
     event.recipe = recipe->id;
     CYANE_CHECK(detail::trigger_matches(criterion->second, event));
+}
+
+CYANE_TEST(recipe_book_unlock_rewards_map_to_vanilla_recipe_ids) {
+    const auto& fixture = vanilla_advancement_fixture();
+    CYANE_CHECK(fixture.report.errors.empty());
+    cyane::item::CraftingRegistry registry;
+    const auto loaded =
+        registry.load_json_directory(vanilla_advancement_directory().parent_path() / "recipes");
+    CYANE_CHECK(loaded.has_value());
+    CYANE_CHECK_EQ(registry.size(), std::size_t{432});
+    std::set<std::string> unique_recipes;
+    for (const auto& [id, definition] : fixture.manager.all()) {
+        (void)id;
+        for (const auto& recipe : definition.rewards.recipes) {
+            const auto network_id = registry.network_id_for(recipe);
+            CYANE_CHECK(network_id.has_value());
+            if (network_id) {
+                CYANE_CHECK(*network_id >= 11);
+                unique_recipes.insert(recipe);
+            }
+        }
+    }
+    CYANE_CHECK_EQ(unique_recipes.size(), std::size_t{432});
 }
 
 CYANE_TEST(advancement_vanilla_assets_load_and_parse_representative_definitions) {

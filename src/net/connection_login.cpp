@@ -139,6 +139,7 @@ void Connection::finish_login(Uuid uuid) {
     load_player_data();
 
     send_join_game();
+    send_recipe_book_init();
     send_world_state();
     send_initial_teleport();
     register_in_hub();

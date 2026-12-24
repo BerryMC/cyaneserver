@@ -7,6 +7,8 @@
 #include <random>
 #include <functional>
 #include <optional>
+#include <set>
+#include <span>
 #include <utility>
 #include <vector>
 #include <memory>
@@ -321,6 +323,11 @@ private:
     // 玩家数据持久化：登录时加载、断开时保存
     void load_player_data();
     void save_player_data();
+    void send_recipe_book_init();
+    [[nodiscard]] std::vector<std::string> unlock_recipes(
+        std::span<const std::string> recipe_ids);
+    [[nodiscard]] bool handle_play_recipe_info(ByteSpan payload);
+    [[nodiscard]] bool recipe_allowed(const item::Recipe& recipe) const;
     void capture_advancement_inventory_baseline();
     void trigger_inventory_changed();
     void trigger_advancements(
@@ -453,6 +460,10 @@ private:
     std::array<item::ItemStack, game::advancement::kVanillaPlayerInventorySlotCount>
         last_advancement_inventory_{};
     bool has_advancement_inventory_snapshot_{false};
+    std::set<std::string> unlocked_recipes_;
+    std::set<std::string> displayed_recipes_;
+    bool recipe_book_gui_open_{false};
+    bool recipe_book_filtering_{false};
     entity::Position player_pos_{};
     world::World* overworld_world_{nullptr};
     std::int32_t dimension_{0};

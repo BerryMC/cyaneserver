@@ -125,6 +125,18 @@ public:
         return decompressed;
     }
 
+    // 压缩启用后发送明文小包（data_length=0），等价于原版客户端低于阈值时的写法
+    [[nodiscard]] bool send_compressed_packet(std::int32_t packet_id, ByteSpan fields) const {
+        ByteWriter payload;
+        payload.varint(0);
+        payload.varint(packet_id);
+        payload.bytes(fields);
+        ByteWriter frame;
+        frame.varint(static_cast<std::int32_t>(payload.data().size()));
+        frame.bytes(payload.data());
+        return send_bytes(frame.data());
+    }
+
     [[nodiscard]] std::optional<Bytes> receive_raw(std::size_t count) {
         Bytes out(count);
         if (!read_exact(MutableByteSpan{out})) {

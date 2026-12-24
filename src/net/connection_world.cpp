@@ -459,7 +459,7 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
                 const auto new_meta = world::state_meta(clicked_state) ^ 0x4U;
                 set_block_and_broadcast(cx, cy, cz,
                                         static_cast<std::uint16_t>(
-                                            (static_cast<std::uint16_t>(cid) << 4) | new_meta));
+                                            (cid << 4) | static_cast<std::int32_t>(new_meta)));
                 send_block_sound(cx, cy, cz, cid, (new_meta & 0x4U) != 0);
                 return true;
             }

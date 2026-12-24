@@ -304,7 +304,7 @@ void Connection::refresh_crafting_result() {
     }
     inventory_.set_slot(0, item::ItemStack::air());
     const auto recipe = context_.crafting->find_2x2(cells);
-    if (recipe) {
+    if (recipe && recipe_allowed(*recipe)) {
         inventory_.set_slot(0, item::ItemStack{recipe->result_id, recipe->result_count, 0});
     }
     send_slot(0, 0, inventory_.slot(0));
@@ -346,7 +346,9 @@ void Connection::take_craft_result(bool all) {
                 cells[i] = inventory_.slot(1 + i);
             }
             if (const auto recipe = context_.crafting->find_2x2(cells);
-                recipe && !recipe->id.empty()) {
+                recipe && recipe_allowed(*recipe) && !recipe->id.empty()) {
+                const std::array<std::string, 1> recipe_ids{recipe->id};
+                (void)unlock_recipes(recipe_ids);
                 game::advancement::detail::EventContext event;
                 event.recipe = recipe->id;
                 trigger_advancements("minecraft:recipe_unlocked", event);

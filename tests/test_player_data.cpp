@@ -105,6 +105,10 @@ CYANE_TEST(player_dat_round_trip_with_slot_mapping) {
     data.inventory[8] = item::ItemStack{301, 1, 0};       // 脚 → NBT Slot 100
     data.inventory[45] = item::ItemStack{kApple, 1, 0};   // 副手 → NBT Slot 40
     data.inventory[2] = item::ItemStack{1, 1, 0};         // 合成格 → 原版不持久化
+    data.recipe_book_recipes = {"minecraft:acacia_boat", "minecraft:stick"};
+    data.recipe_book_displayed = {"minecraft:stick"};
+    data.recipe_book_gui_open = true;
+    data.recipe_book_filtering = true;
 
     CYANE_CHECK(store.save(data).has_value());
     const auto dat_path = std::filesystem::path{dir} / (data.uuid_with_dashes + ".dat");
@@ -156,6 +160,25 @@ CYANE_TEST(player_dat_round_trip_with_slot_mapping) {
     CYANE_CHECK_EQ(loaded.inventory[45].id, kApple);
     CYANE_CHECK(loaded.inventory[2].empty());   // 合成格不持久化
     CYANE_CHECK(loaded.inventory[11].empty());
+    CYANE_CHECK_EQ(loaded.recipe_book_recipes.size(), std::size_t{2});
+    CYANE_CHECK_EQ(loaded.recipe_book_recipes[0], std::string{"minecraft:acacia_boat"});
+    CYANE_CHECK_EQ(loaded.recipe_book_recipes[1], std::string{"minecraft:stick"});
+    CYANE_CHECK_EQ(loaded.recipe_book_displayed.size(), std::size_t{1});
+    CYANE_CHECK_EQ(loaded.recipe_book_displayed[0], std::string{"minecraft:stick"});
+    CYANE_CHECK(loaded.recipe_book_gui_open);
+    CYANE_CHECK(loaded.recipe_book_filtering);
+
+    // recipeBook NBT 结构对齐原版 RecipeBookServer.write
+    const auto* recipe_book = root->find("recipeBook");
+    CYANE_CHECK(recipe_book != nullptr);
+    CYANE_CHECK_EQ(recipe_book->find("isGuiOpen")->scalar().value_or(0), 1);
+    CYANE_CHECK_EQ(recipe_book->find("isFilteringCraftable")->scalar().value_or(0), 1);
+    const auto* recipes_list = recipe_book->find("recipes")->get_if<nbt::List>();
+    CYANE_CHECK(recipes_list != nullptr && recipes_list->size() == 2);
+    CYANE_CHECK((*recipes_list)[0].get_if<std::string>() != nullptr &&
+                *(*recipes_list)[0].get_if<std::string>() == "minecraft:acacia_boat");
+    const auto* displayed_list = recipe_book->find("toBeDisplayed")->get_if<nbt::List>();
+    CYANE_CHECK(displayed_list != nullptr && displayed_list->size() == 1);
 
     std::filesystem::remove_all(dir);
 }

@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "cyane/core/error.hpp"
 #include "cyane/item/item_stack.hpp"
@@ -30,6 +31,11 @@ struct PlayerData {
     std::uint8_t selected_slot{0};
     // 46 格背包，与 item::PlayerInventory 窗口布局一致（0 结果/1-4 合成/5-8 护甲/9-35 主/36-44 热区/45 副手）
     std::array<item::ItemStack, item::PlayerInventory::kSlotCount> inventory{};
+    // 原版 recipeBook NBT（resources 列表；toBeDisplayed 为未查看的新配方）
+    std::vector<std::string> recipe_book_recipes;
+    std::vector<std::string> recipe_book_displayed;
+    bool recipe_book_gui_open{false};
+    bool recipe_book_filtering{false};
 };
 
 // 玩家数据持久化存储：<dir>/<uuid>.dat（原版 gzip NBT）。

@@ -56,7 +56,8 @@ item::ItemStack Connection::compute_table_result() const {
     if (context_.crafting == nullptr) {
         return {};
     }
-    if (const auto recipe = context_.crafting->find(table_grid_, 3, 3); recipe) {
+    if (const auto recipe = context_.crafting->find(table_grid_, 3, 3);
+        recipe && recipe_allowed(*recipe)) {
         return {recipe->result_id, recipe->result_count, 0};
     }
     return {};
@@ -172,7 +173,9 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
                 return;
             }
             if (const auto recipe = context_.crafting->find(table_grid_, 3, 3);
-                recipe && !recipe->id.empty()) {
+                recipe && recipe_allowed(*recipe) && !recipe->id.empty()) {
+                const std::array<std::string, 1> recipe_ids{recipe->id};
+                (void)unlock_recipes(recipe_ids);
                 game::advancement::detail::EventContext event;
                 event.recipe = recipe->id;
                 trigger_advancements("minecraft:recipe_unlocked", event);

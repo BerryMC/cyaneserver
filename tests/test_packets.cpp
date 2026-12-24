@@ -47,6 +47,26 @@ CYANE_TEST(packet_animation_uses_varint_entity_id) {
     CYANE_CHECK(payload_is(big, "80 01 01"));
 }
 
+CYANE_TEST(packet_recipe_book_init_add_remove_layout) {
+    const std::array<std::int32_t, 2> init_recipes{11, 393};
+    const std::array<std::int32_t, 1> displayed{393};
+    ByteWriter init;
+    net::writers::write_recipe_book(init, net::writers::RecipeBookState::init, true, false,
+                                    init_recipes, displayed);
+    CYANE_CHECK(payload_is(init, "00 01 00 02 0b 89 03 01 89 03"));
+
+    const std::array<std::int32_t, 1> added{90};
+    ByteWriter add;
+    net::writers::write_recipe_book(add, net::writers::RecipeBookState::add, false, true, added);
+    CYANE_CHECK(payload_is(add, "01 00 01 01 5a"));
+
+    const std::array<std::int32_t, 2> removed{90, 11};
+    ByteWriter remove;
+    net::writers::write_recipe_book(remove, net::writers::RecipeBookState::remove, false, false,
+                                    removed);
+    CYANE_CHECK(payload_is(remove, "02 00 00 02 5a 0b"));
+}
+
 CYANE_TEST(packet_block_break_animation_layout) {
     ByteWriter out;
     net::writers::write_block_break_animation(out, 1, 10, 64, 10, 3);

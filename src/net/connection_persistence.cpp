@@ -34,6 +34,22 @@ void Connection::load_player_data() {
         for (std::size_t index = 0; index < inventory_.slots().size(); ++index) {
             inventory_.slots()[index] = data.inventory[index];
         }
+        recipe_book_gui_open_ = data.recipe_book_gui_open;
+        recipe_book_filtering_ = data.recipe_book_filtering;
+        unlocked_recipes_.clear();
+        displayed_recipes_.clear();
+        if (context_.crafting != nullptr) {
+            for (const auto& id : data.recipe_book_recipes) {
+                if (context_.crafting->network_id_for(id)) {
+                    unlocked_recipes_.insert(id);
+                }
+            }
+            for (const auto& id : data.recipe_book_displayed) {
+                if (unlocked_recipes_.contains(id)) {
+                    displayed_recipes_.insert(id);
+                }
+            }
+        }
         log::debug("{}: restored player data from {}", username_, uuid_.dashed());
     }
 
@@ -71,6 +87,10 @@ void Connection::save_player_data() {
         data.health = health_;
         data.selected_slot = selected_slot_;
         data.inventory = inventory_.slots();
+        data.recipe_book_recipes.assign(unlocked_recipes_.begin(), unlocked_recipes_.end());
+        data.recipe_book_displayed.assign(displayed_recipes_.begin(), displayed_recipes_.end());
+        data.recipe_book_gui_open = recipe_book_gui_open_;
+        data.recipe_book_filtering = recipe_book_filtering_;
         if (const auto saved = context_.player_data_store->save(data); !saved) {
             log::warn("{}: cannot save player data: {}", username_, saved.error().message);
         }
@@ -140,8 +160,16 @@ void Connection::trigger_advancements(
             if (definition.rewards.experience != 0) {
                 add_experience(definition.rewards.experience);
             }
-            for (const auto& recipe : definition.rewards.recipes) {
-                pending_recipes.push_back(recipe);
+            if (!definition.rewards.recipes.empty()) {
+                if (context_.crafting != nullptr) {
+                    for (auto& recipe : unlock_recipes(definition.rewards.recipes)) {
+                        pending_recipes.push_back(std::move(recipe));
+                    }
+                } else {
+                    for (const auto& recipe : definition.rewards.recipes) {
+                        pending_recipes.push_back(recipe);
+                    }
+                }
             }
             const auto announce =
                 game::advancement::detail::advancement_announcement_json(definition, username_);

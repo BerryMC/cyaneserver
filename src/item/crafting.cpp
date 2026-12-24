@@ -275,7 +275,8 @@ Result<void> CraftingRegistry::load_json_directory(const std::filesystem::path& 
 
     recipes_.clear();
     recipes_.reserve(files.size());
-    for (const auto& file : files) {
+    for (std::size_t file_index = 0; file_index < files.size(); ++file_index) {
+        const auto& file = files[file_index];
         std::ifstream stream{file, std::ios::binary};
         if (!stream) {
             return make_error(ErrorCode::config, std::format("cannot open {}", file.string()));
@@ -294,9 +295,31 @@ Result<void> CraftingRegistry::load_json_directory(const std::filesystem::path& 
             continue;
         }
         recipe.id = "minecraft:" + file.stem().string();
+        // CraftingManager.init 先注册 11 个动态特殊配方，再按 JSON 字典序注册
+        recipe.network_id = static_cast<std::int32_t>(11 + file_index);
         recipes_.push_back(std::move(recipe));
     }
     return {};
+}
+
+std::optional<std::int32_t> CraftingRegistry::network_id_for(
+    std::string_view recipe_id) const {
+    for (const auto& recipe : recipes_) {
+        if (recipe.id == recipe_id) {
+            return recipe.network_id;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> CraftingRegistry::recipe_id_for_network(
+    std::int32_t network_id) const {
+    for (const auto& recipe : recipes_) {
+        if (recipe.network_id == network_id) {
+            return recipe.id;
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<Recipe> CraftingRegistry::find(const std::array<ItemStack, 9>& grid,

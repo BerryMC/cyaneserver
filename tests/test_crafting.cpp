@@ -191,7 +191,16 @@ CYANE_TEST(recipes_load_from_vanilla_assets) {
     CraftingRegistry registry;
     const auto rc = registry.load_json_directory("assets/minecraft/recipes");
     CYANE_CHECK(rc.has_value());
-    CYANE_CHECK(registry.size() > 400);
+    CYANE_CHECK_EQ(registry.size(), std::size_t{432});
+    // 原版 CraftingManager：11 个动态配方后按 JSON 字典序注册
+    CYANE_CHECK_EQ(registry.network_id_for("minecraft:acacia_boat").value_or(-1), 11);
+    CYANE_CHECK_EQ(registry.network_id_for("minecraft:stick").value_or(-1), 393);
+    CYANE_CHECK_EQ(registry.network_id_for("minecraft:stone_pickaxe").value_or(-1), 400);
+    CYANE_CHECK_EQ(registry.network_id_for("minecraft:comparator").value_or(-1), 90);
+    CYANE_CHECK_EQ(registry.network_id_for("minecraft:repeater").value_or(-1), 370);
+    CYANE_CHECK_EQ(registry.network_id_for("minecraft:wooden_door").value_or(-1), 425);
+    CYANE_CHECK_EQ(registry.recipe_id_for_network(90).value_or(""), std::string{"minecraft:comparator"});
+    CYANE_CHECK(!registry.network_id_for("minecraft:not_a_recipe").has_value());
 }
 
 CYANE_TEST(vanilla_stone_pickaxe_recipe_matches) {

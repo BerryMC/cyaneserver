@@ -38,6 +38,8 @@ struct Ingredient {
 // shapeless：成分多重集匹配，忽略位置。
 struct Recipe {
     std::string id;  // 资源位置，如 minecraft:stone_pickaxe；用于 recipe_unlocked / 配方书
+    // vanilla 客户端 IRecipe 注册表 ID（前 11 个为动态特殊配方，JSON 按字典序从 11 起）
+    std::int32_t network_id{-1};
     std::size_t rows{0};  // shaped 为 1..3；shapeless 为 0
     std::size_t cols{0};
     std::array<Ingredient, 9> grid{};  // shaped: 图案；shapeless: 成分列表
@@ -90,6 +92,10 @@ public:
 
     // 2x2 玩家合成格（4 格映射到 3x3 左上角）
     [[nodiscard]] std::optional<Recipe> find_2x2(const std::array<ItemStack, 4>& cells) const;
+
+    // recipe_unlocked / SPacketRecipeBook 的网络配方 ID（原版 CraftingManager.REGISTRY）
+    [[nodiscard]] std::optional<std::int32_t> network_id_for(std::string_view recipe_id) const;
+    [[nodiscard]] std::optional<std::string> recipe_id_for_network(std::int32_t network_id) const;
 
 private:
     std::vector<Recipe> recipes_;
