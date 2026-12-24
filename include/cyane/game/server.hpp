@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -33,6 +34,10 @@
 #include "cyane/world/dragon.hpp"
 #include "cyane/world/end_spikes.hpp"
 #include "cyane/world/world.hpp"
+
+namespace cyane::world {
+class RedstoneRuntime;
+}
 
 namespace cyane {
 
@@ -237,6 +242,8 @@ private:
     std::vector<std::uint32_t> end_crystal_ids_;
     int end_gateway_index_{0};
     std::unique_ptr<net::XPOrbManager> end_xp_orb_manager_;
+    // 三维度红石运行期（下界/末地各自维护邻居更新与延迟 tick）
+    std::array<std::unique_ptr<world::RedstoneRuntime>, 3> redstone_;
     world::storage::SaveHandler save_handler_;
     world::storage::WorldInfo world_info_;
     std::unique_ptr<net::NetService> network_;

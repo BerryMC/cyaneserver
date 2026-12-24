@@ -107,6 +107,13 @@ inline constexpr std::uint16_t kStateDropper = 158 << 4;       // 投掷器
     if (item_id <= 0) {
         return kStateAir;
     }
+    // 1.12.2 物品 id 与方块 id 并非总是一致：红石中继器/比较器是纯物品
+    if (item_id == 356) {
+        return 93 << 4;   // unpowered_repeater
+    }
+    if (item_id == 404) {
+        return 149 << 4;  // unpowered_comparator
+    }
     if (item_id >= 256) {
         const auto door = door_block_from_item(item_id);
         return door != 0 ? static_cast<std::uint16_t>(door << 4) : kStateAir;

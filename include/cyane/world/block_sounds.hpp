@@ -60,9 +60,18 @@ struct ToggleSound {
                                .off = "block.wooden_trapdoor.close", .on_id = 131, .off_id = 130,
                                .radius = 64, .on_predicted = true, .off_predicted = true};
         case 107:  // 栅栏门
+        case 183:  // 云杉栅栏门
+        case 184:  // 白桦栅栏门
+        case 185:  // 丛林栅栏门
+        case 186:  // 深色橡木栅栏门
+        case 187:  // 金合欢栅栏门
             return ToggleSound{.on = "block.fence_gate.open", .off = "block.fence_gate.close",
                                .on_id = 31, .off_id = 30, .radius = 64, .on_predicted = true,
                                .off_predicted = true};
+        case 167:  // 铁活板门
+            return ToggleSound{.on = "block.iron_trapdoor.open",
+                               .off = "block.iron_trapdoor.close", .on_id = 53, .off_id = 52,
+                               .radius = 64, .on_predicted = true, .off_predicted = true};
         case 143:  // 木按钮
             return ToggleSound{.on = "block.wood_button.click_on",
                                .off = "block.wood_button.click_off", .on_id = 125, .off_id = 124,

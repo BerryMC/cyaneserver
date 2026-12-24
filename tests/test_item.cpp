@@ -70,6 +70,14 @@ CYANE_TEST(block_state_from_item_maps_block_items) {
     CYANE_CHECK_EQ(cyane::world::block_state_from_item(256, 0), cyane::world::kStateAir);
     // 空手(id=-1) → 空气
     CYANE_CHECK_EQ(cyane::world::block_state_from_item(-1, 0), cyane::world::kStateAir);
+    // 纯物品的红石中继器/比较器（item id 356/404）→ 对应未激活方块
+    CYANE_CHECK_EQ(cyane::world::block_state_from_item(356, 0),
+                   static_cast<std::uint16_t>(93 << 4));
+    CYANE_CHECK_EQ(cyane::world::block_state_from_item(404, 0),
+                   static_cast<std::uint16_t>(149 << 4));
+    // 红石火把仍是方块 76（点亮态），放置时再设置朝向 meta
+    CYANE_CHECK_EQ(cyane::world::block_state_from_item(76, 0),
+                   static_cast<std::uint16_t>(76 << 4));
 }
 
 CYANE_TEST(item_stacks_with_matches_same_id_and_damage) {

@@ -115,6 +115,7 @@ add_library(cyane_world
   src/world/save_format.cpp
   src/world/light_tables.cpp
   src/world/world_lighting.cpp
+  src/world/redstone_runtime.cpp
 )
 target_include_directories(cyane_world PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(cyane_world PUBLIC cyane::core cyane::proto)
@@ -228,6 +229,7 @@ if(CYANE_BUILD_TESTS)
     tests/test_advancement.cpp
     tests/test_game_rule_effects.cpp
     tests/test_redstone.cpp
+    tests/test_redstone_runtime.cpp
     tests/test_light.cpp
     tests/test_world_lighting.cpp
     tests/test_world.cpp

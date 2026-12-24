@@ -31,6 +31,7 @@ struct PlayerSnapshot {
     float yaw{0.0f};
     float pitch{0.0f};
     std::uint8_t game_mode{0};
+    std::int32_t dimension{0};
 };
 
 // DamageSource 的分类（保护类附魔按来源给不同权重）
@@ -359,6 +360,35 @@ public:
         }
     }
 
+    // 同 broadcast_near，但只投递给指定维度的玩家（红石等按维度隔离的方块变更）
+    void broadcast_near_dimension(std::int32_t cx, std::int32_t cz, std::int32_t radius,
+                                  std::int32_t dimension, std::uint32_t exclude,
+                                  std::int32_t packet_id, ByteSpan payload) {
+        std::vector<std::shared_ptr<Entry>> targets;
+        {
+            std::lock_guard<std::mutex> lock{mutex_};
+            targets.reserve(players_.size());
+            for (const auto& [id, entry] : players_) {
+                if (id == exclude) {
+                    continue;
+                }
+                const auto& s = entry->snapshot;
+                if (s.dimension != dimension) {
+                    continue;
+                }
+                const std::int32_t pcx = static_cast<std::int32_t>(std::floor(s.x / 16.0));
+                const std::int32_t pcz = static_cast<std::int32_t>(std::floor(s.z / 16.0));
+                if (std::max(std::abs(pcx - cx), std::abs(pcz - cz)) <= radius) {
+                    targets.push_back(entry);
+                }
+            }
+        }
+        for (const auto& entry : targets) {
+            std::lock_guard<std::mutex> lock(entry->mailbox_mutex);
+            entry->mailbox.push_back(HubMessage{packet_id, Bytes{payload.begin(), payload.end()}});
+        }
+    }
+
     void transition_entity(std::int32_t old_cx, std::int32_t old_cz,
                            std::int32_t new_cx, std::int32_t new_cz,
                            std::int32_t radius,
@@ -416,6 +446,13 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (auto it = players_.find(entity_id); it != players_.end()) {
             it->second->snapshot.game_mode = mode;
+        }
+    }
+
+    void update_dimension(std::uint32_t entity_id, std::int32_t dimension) {
+        std::lock_guard<std::mutex> lock{mutex_};
+        if (auto it = players_.find(entity_id); it != players_.end()) {
+            it->second->snapshot.dimension = dimension;
         }
     }
 

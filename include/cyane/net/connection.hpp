@@ -114,6 +114,7 @@ struct ConnectionContext {
     std::int32_t spawn_x{0};
     std::int32_t spawn_y{4};
     std::int32_t spawn_z{0};
+    std::uint64_t world_seed{0};
     // 玩家数据持久化存储（加载/保存玩家背包、位置、游戏模式）
     game::PlayerDataStore* player_data_store{nullptr};
     const game::advancement::AdvancementManager* advancement_manager{nullptr};

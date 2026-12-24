@@ -20,6 +20,28 @@
 
 namespace cyane::net {
 
+namespace {
+
+// 原版 BlockRedstoneDiode.getStateForPlacement：朝向 = 玩家水平朝反方向。
+// legacy meta 低 2 位：0=south, 1=west, 2=north, 3=east。
+[[nodiscard]] std::uint8_t diode_meta_from_yaw(float yaw) noexcept {
+    float normalized = std::fmod(yaw, 360.0f);
+    if (normalized < 0.0f) {
+        normalized += 360.0f;
+    }
+    const auto quadrant = static_cast<unsigned>(std::floor((normalized + 45.0f) / 90.0f)) & 3U;
+    static constexpr std::array<std::uint8_t, 4> kOppositeMeta{2, 3, 0, 1};
+    return kOppositeMeta[quadrant];
+}
+
+// 原版 BlockTorch legacy meta：1=east, 2=west, 3=south, 4=north, 5=up。
+[[nodiscard]] std::uint8_t torch_meta_from_face(std::uint8_t face) noexcept {
+    static constexpr std::uint8_t kTorchMeta[] = {5, 5, 4, 3, 2, 1};
+    return kTorchMeta[face & 0x07U];
+}
+
+}  // namespace
+
 void Connection::set_block_and_broadcast(std::int32_t wx, std::int32_t wy, std::int32_t wz,
                                          std::uint16_t state) {
     if (context_.world != nullptr) {
@@ -406,9 +428,10 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
                 }
                 toggle_bit = 0x8;
                 // 回弹交给世界级调度：按下的玩家中途断线也要弹起来
-                const auto delay = cid == 77 ? 20u : 15u;  // 石 1s / 木 0.75s（vanilla 1.12.2）
+                const auto delay = cid == 77 ? 20u : 30u;  // 石 1s / 木 1.5s（vanilla tickRate）
                 if (context_.block_ticks != nullptr) {
-                    context_.block_ticks->schedule_button_release(cx, cy, cz, now_ms_ + delay * 50);
+                    context_.block_ticks->schedule_button_release(cx, cy, cz, now_ms_ + delay * 50,
+                                                                  dimension_);
                 }
             } else if (cid == 96 || cid == 107) {
                 toggle_bit = 0x4;
@@ -488,6 +511,11 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
         } else if (sid == 96 || sid == 107) {
             // 活板门/栅栏门：低 2 位朝向 = 点击面（0-3：南北西东）
             state = static_cast<std::uint16_t>((sid << 4) | (*face & 0x03));
+        } else if (sid == 75 || sid == 76) {
+            state = static_cast<std::uint16_t>((sid << 4) | torch_meta_from_face(*face));
+        } else if (sid == 93 || sid == 149) {
+            state = static_cast<std::uint16_t>((sid << 4) |
+                                               diode_meta_from_yaw(player_pos_.yaw));
         }
     }
     const auto delta = world::face_delta(*face);
@@ -794,6 +822,9 @@ bool cyane::net::Connection::switch_dimension(std::int32_t dim) {
     has_center_ = false;
 
     dimension_ = dim;
+    if (context_.hub != nullptr) {
+        context_.hub->update_dimension(player_id_, dim);
+    }
     context_.world = slot.world;
     context_.containers = slot.containers;
     context_.furnaces = slot.furnaces;

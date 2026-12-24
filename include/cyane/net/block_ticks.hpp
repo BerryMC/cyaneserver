@@ -15,15 +15,17 @@ namespace cyane::net {
 // 线程约定：schedule 从 reactor 线程调用，tick 从 tick 线程调用，内部自持锁。
 class BlockTicks {
 public:
-    // 石按钮 1s / 木按钮 0.75s 后清除 0x8 位（vanilla 1.12.2）
+    // 石按钮 20 tick / 木按钮 30 tick 后清除 0x8 位（vanilla 1.12.2 tickRate）
     void schedule_button_release(std::int32_t x, std::int32_t y, std::int32_t z,
-                                 std::uint64_t due_ms) {
+                                 std::uint64_t due_ms, std::int32_t dimension = 0) {
         std::lock_guard<std::mutex> lock{mutex_};
-        pending_.push_back(Pending{world::pack_block_pos(x, y, z), due_ms});
+        pending_.push_back(Pending{world::pack_block_pos(x, y, z), due_ms, dimension});
     }
 
     // 到期项：清 0x8 并广播 BlockChange + 回弹音（回弹音客户端不预测，必须服务端发）
     void tick(std::uint64_t now_ms, world::World& world, PlayerHub& hub, std::int32_t view_distance);
+    void tick(std::uint64_t now_ms, world::World& world, std::int32_t dimension, PlayerHub& hub,
+              std::int32_t view_distance);
 
     [[nodiscard]] std::size_t pending() const {
         std::lock_guard<std::mutex> lock{mutex_};
@@ -34,6 +36,7 @@ private:
     struct Pending {
         std::int64_t key{0};
         std::uint64_t due_ms{0};
+        std::int32_t dimension{0};
     };
 
     mutable std::mutex mutex_;

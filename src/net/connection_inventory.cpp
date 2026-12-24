@@ -553,6 +553,7 @@ void Connection::register_in_hub() {
     snap.yaw = player_pos_.yaw;
     snap.pitch = player_pos_.pitch;
     snap.game_mode = context_.game_mode;
+    snap.dimension = dimension_;
     hub_entry_ = context_.hub->register_player(snap);
     spawn_existing_players();
     broadcast_spawn();

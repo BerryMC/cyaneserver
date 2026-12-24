@@ -84,20 +84,36 @@ public:
         if (!pos) {
             return;
         }
+        BlockChangeObserver observer;
+        {
+            std::lock_guard<std::mutex> lock{mutex_};
+            auto& sc = ensure_locked(*pos);
+            const auto local_x = static_cast<std::size_t>(wx - pos->world_x());
+            const auto local_z = static_cast<std::size_t>(wz - pos->world_z());
+            if (sc.chunk.block_at(local_x, wy, local_z) == state) {
+                return;
+            }
+            sc.chunk.set_block_state(wx, wy, wz, state);
+            sc.dirty = true;
+            if (sc.light_ready) {
+                relight_block_locked({wx, wy, wz});
+                process_light_locked(1u << 18);
+                sc.chunk.set_light_populated(true);
+            }
+            observer = block_change_observer_;
+        }
+        if (observer) {
+            observer(wx, wy, wz);
+        }
+    }
+
+    using BlockChangeObserver =
+        std::function<void(std::int32_t, std::int32_t, std::int32_t)>;
+
+    // 方块实际变更后的回调（锁外触发）；用于红石等运行期系统。
+    void set_block_change_observer(BlockChangeObserver observer) {
         std::lock_guard<std::mutex> lock{mutex_};
-        auto& sc = ensure_locked(*pos);
-        const auto local_x = static_cast<std::size_t>(wx - pos->world_x());
-        const auto local_z = static_cast<std::size_t>(wz - pos->world_z());
-        if (sc.chunk.block_at(local_x, wy, local_z) == state) {
-            return;
-        }
-        sc.chunk.set_block_state(wx, wy, wz, state);
-        sc.dirty = true;
-        if (sc.light_ready) {
-            relight_block_locked({wx, wy, wz});
-            process_light_locked(1u << 18);
-            sc.chunk.set_light_populated(true);
-        }
+        block_change_observer_ = std::move(observer);
     }
 
     // 发送/编码用：物化（如缺）后返回拷贝（不强制点灯，热点路径避免 3×3 邻域光算）
@@ -427,6 +443,7 @@ private:
     std::filesystem::path end_structure_dir_;  // 世界生成器（M5）
     bool has_skylight_{true};
     std::unique_ptr<LightEngine> light_engine_;
+    BlockChangeObserver block_change_observer_;
 };
 
 }

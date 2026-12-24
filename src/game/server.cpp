@@ -14,6 +14,8 @@
 #include "cyane/item/item_names.hpp"
 #include "cyane/net/boss_bar.hpp"
 #include "cyane/world/end_spikes.hpp"
+#include "cyane/world/redstone_runtime.hpp"
+#include "cyane/world/block_sounds.hpp"
 #include "cyane/net/packet_writers.hpp"
 #include "cyane/proto/json.hpp"
 #include "cyane/proto/packet_ids.hpp"
@@ -430,6 +432,7 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
             actual_seed = parsed_seed;
         }
         server->seed_ = actual_seed;
+        context.world_seed = static_cast<std::uint64_t>(actual_seed);
         server->weather_rand_ = world::gen::JavaRandom{static_cast<std::uint64_t>(actual_seed)};
         // 生物 AI 的随机源跟随世界种子（原版走 world.rand）
         net::set_ai_rng_seed(static_cast<std::uint64_t>(actual_seed));
@@ -502,6 +505,16 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
                                      static_cast<double>(context.spawn_z) + 0.5);
     }
 
+    if (server->world_ != nullptr) {
+        server->redstone_[0] = std::make_unique<world::RedstoneRuntime>(*server->world_);
+    }
+    if (server->nether_world_ != nullptr) {
+        server->redstone_[1] =
+            std::make_unique<world::RedstoneRuntime>(*server->nether_world_);
+    }
+    if (server->end_world_ != nullptr) {
+        server->redstone_[2] = std::make_unique<world::RedstoneRuntime>(*server->end_world_);
+    }
     server->network_ = std::make_unique<net::NetService>(
         server->config_.bind_address, server->config_.port, server->config_.io_threads, std::move(context));
     return server;
@@ -730,9 +743,70 @@ void Server::tick() {
     if (end_world_ != nullptr) {
         end_world_->tick_light();
     }
+    struct DimensionSlot {
+        world::World* world;
+        std::int32_t dimension;
+    };
+    const std::array<DimensionSlot, 3> dimension_slots{{
+        {world_.get(), 0},
+        {nether_world_.get(), -1},
+        {end_world_.get(), 1},
+    }};
     // 延迟方块更新（按钮回弹）：到期清位并广播，与按下者是否在线无关
-    if (block_ticks_ != nullptr && world_ != nullptr && hub_ != nullptr) {
-        block_ticks_->tick(now_ms(), *world_, *hub_, config_.view_distance);
+    if (block_ticks_ != nullptr && hub_ != nullptr) {
+        for (const auto& slot : dimension_slots) {
+            if (slot.world != nullptr) {
+                block_ticks_->tick(now_ms(), *slot.world, slot.dimension, *hub_,
+                                   config_.view_distance);
+            }
+        }
+    }
+    // 红石运行期：邻居更新 + 原版延迟 tick；已写回 World，此处只广播实际变更
+    {
+        const std::int32_t radius = std::clamp(config_.view_distance, 2, 8);
+        for (std::size_t i = 0; i < dimension_slots.size(); ++i) {
+            if (redstone_[i] == nullptr || dimension_slots[i].world == nullptr) {
+                continue;
+            }
+            const auto redstone_changes = redstone_[i]->tick();
+            if (hub_ == nullptr || redstone_changes.empty()) {
+                continue;
+            }
+            for (const auto& change : redstone_changes) {
+                ByteWriter packet;
+                packet.position(change.position.x, change.position.y, change.position.z);
+                packet.varint(static_cast<std::int32_t>(change.new_state));
+                if (const auto cpos =
+                        world::ChunkPos::from_world(change.position.x, change.position.z);
+                    cpos) {
+                    hub_->broadcast_near_dimension(cpos->x, cpos->z, radius,
+                                                   dimension_slots[i].dimension, 0,
+                                                   proto::play_cb::kBlockChange, packet.data());
+                    const auto old_id = world::block_id(change.old_state);
+                    const auto new_id = world::block_id(change.new_state);
+                    const bool open_changed =
+                        ((world::state_meta(change.old_state) ^
+                          world::state_meta(change.new_state)) &
+                         0x04U) != 0;
+                    if (open_changed && old_id == new_id) {
+                        if (const auto sound = world::toggle_sound(new_id); sound) {
+                            const bool opened =
+                                (world::state_meta(change.new_state) & 0x04U) != 0;
+                            ByteWriter sound_packet;
+                            net::writers::write_named_sound(
+                                sound_packet, opened ? sound->on_id : sound->off_id,
+                                proto::sound_category::kBlocks, change.position.x,
+                                change.position.y, change.position.z, sound->volume,
+                                opened ? sound->on_pitch : sound->off_pitch);
+                            hub_->broadcast_near_dimension(
+                                cpos->x, cpos->z, std::max(1, sound->radius / 16),
+                                dimension_slots[i].dimension, 0, proto::play_cb::kSoundEffect,
+                                sound_packet.data());
+                        }
+                    }
+                }
+            }
+        }
     }
     // 在线数 = 已进入 play 阶段的玩家（hub 注册表），而非活跃 TCP 连接——
     // 后者会把 server list ping 的握手连接也计成玩家

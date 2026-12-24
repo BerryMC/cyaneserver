@@ -12,11 +12,16 @@ namespace cyane::net {
 
 void BlockTicks::tick(std::uint64_t now_ms, world::World& world, PlayerHub& hub,
                       std::int32_t view_distance) {
+    tick(now_ms, world, 0, hub, view_distance);
+}
+
+void BlockTicks::tick(std::uint64_t now_ms, world::World& world, std::int32_t dimension,
+                      PlayerHub& hub, std::int32_t view_distance) {
     std::vector<Pending> due;
     {
         std::lock_guard<std::mutex> lock{mutex_};
         std::erase_if(pending_, [&](const Pending& p) {
-            if (p.due_ms > now_ms) {
+            if (p.dimension != dimension || p.due_ms > now_ms) {
                 return false;
             }
             due.push_back(p);
@@ -41,8 +46,8 @@ void BlockTicks::tick(std::uint64_t now_ms, world::World& world, PlayerHub& hub,
         change.position(bx, by, bz);
         change.varint(static_cast<std::int32_t>(released));
         if (const auto cpos = world::ChunkPos::from_world(bx, bz)) {
-            hub.broadcast_near(cpos->x, cpos->z, chunk_radius, kNoExclude,
-                               proto::play_cb::kBlockChange, change.data());
+            hub.broadcast_near_dimension(cpos->x, cpos->z, chunk_radius, dimension, kNoExclude,
+                                         proto::play_cb::kBlockChange, change.data());
         }
         const auto sound = world::toggle_sound(cid);
         if (!sound) {
@@ -53,8 +58,8 @@ void BlockTicks::tick(std::uint64_t now_ms, world::World& world, PlayerHub& hub,
                                    sound->volume, sound->off_pitch);
         if (const auto cpos = world::ChunkPos::from_world(bx, bz)) {
             const std::int32_t radius = std::max(1, sound->radius / 16);
-            hub.broadcast_near(cpos->x, cpos->z, radius, kNoExclude, proto::play_cb::kSoundEffect,
-                               out.data());
+            hub.broadcast_near_dimension(cpos->x, cpos->z, radius, dimension, kNoExclude,
+                                         proto::play_cb::kSoundEffect, out.data());
         }
     }
 }

@@ -1,10 +1,13 @@
 #include "cyane/net/connection.hpp"
 
 #include <format>
+#include <limits>
 
 #include "cyane/core/log.hpp"
 #include "cyane/crypto/digest.hpp"
+#include "cyane/game/game_rule_effects.hpp"
 #include "cyane/proto/json.hpp"
+#include "cyane/world/noise.hpp"
 
 namespace cyane::net {
 
@@ -142,16 +145,30 @@ void Connection::finish_login(Uuid uuid) {
 }
 
 entity::Position Connection::spawn_point() const noexcept {
-    // 以世界出生点（level.dat）为网格原点，按实体 id 错开：
-    // 多名玩家重叠在同一坐标时，客户端视锥剔除会在某些视角把对方剔除。
-    const double x = static_cast<double>(context_.spawn_x) + 0.5 +
-                     static_cast<double>(player_id_ % 8) * 2.0;
-    const double z = static_cast<double>(context_.spawn_z) + 0.5 +
-                     static_cast<double>((player_id_ / 8) % 8) * 2.0;
+    // WorldProvider.getRandomizedSpawnPoint：以 spawnRadius（原版 GameRule）随机偏移，
+    // 下界/冒险模式或半径 0 时保持出生点；偏移后的列按实际地表落点。
+    std::int32_t spawn_x = context_.spawn_x;
+    std::int32_t spawn_z = context_.spawn_z;
+    const auto rule_radius = context_.game_rules != nullptr
+                                 ? context_.game_rules->get_int("spawnRadius")
+                                 : 10;
+    const auto fuzz = game::game_rule_effects::player_randomized_spawn_fuzz(
+        rule_radius, std::numeric_limits<std::int32_t>::max(), false,
+        context_.game_mode == proto::game_mode::kAdventure);
+    if (fuzz.randomize && fuzz.radius > 0) {
+        world::gen::JavaRandom rand{context_.world_seed ^
+                                    (static_cast<std::uint64_t>(player_id_) *
+                                     0x9E3779B97F4A7C15ULL)};
+        spawn_x += game::game_rule_effects::spawn_fuzz_offset(fuzz.radius,
+                                                              rand.next_int(fuzz.radius));
+        spawn_z += game::game_rule_effects::spawn_fuzz_offset(fuzz.radius,
+                                                              rand.next_int(fuzz.radius));
+    }
+    const double x = static_cast<double>(spawn_x) + 0.5;
+    const double z = static_cast<double>(spawn_z) + 0.5;
     // level.dat 的 SpawnY 可能过时（世界重建/地形变化）——落到实际地表
     const double y = context_.world != nullptr
-                         ? static_cast<double>(
-                               context_.world->surface_y(context_.spawn_x, context_.spawn_z))
+                         ? static_cast<double>(context_.world->surface_y(spawn_x, spawn_z))
                          : static_cast<double>(context_.spawn_y);
     return entity::Position{x, y, z, 0.0f, 0.0f};
 }
