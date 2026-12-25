@@ -298,7 +298,10 @@ if(CYANE_BUILD_TESTS)
     "${CMAKE_CURRENT_BINARY_DIR}/vanilla_player_oracle.dat"
     COPYONLY
   )
+  # 测试运行目录固定为源码根：测试与内嵌服务器按相对路径读取 assets/、data/。
+  # 这样 `ctest --test-dir build` 与 `./build/cyane_tests` 行为一致。
   add_test(NAME cyane_tests COMMAND cyane_tests)
+  set_tests_properties(cyane_tests PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 message(STATUS "")

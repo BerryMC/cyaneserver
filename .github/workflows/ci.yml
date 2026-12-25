@@ -4,29 +4,30 @@ on:
   push:
   pull_request:
 
-env:
-  LLVM_VER: "22"
-
+# 构建环境与本地 CachyOS（Arch 系滚动发行版）保持同一包基线：
+# Clang 23 / GCC 16 libstdc++ / CMake 4.5 / Ninja / OpenSSL 4.1 / zlib-ng / liburing。
+# 不再依赖 Ubuntu 24.04 + apt.llvm.org 的旧 LLVM 与 libstdc++ 组合。
 jobs:
   build:
     runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    env:
+      CCACHE_DIR: /root/.cache/ccache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Install C++23 toolchain
+      - name: Install toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y lsb-release wget software-properties-common gnupg
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh "$LLVM_VER"
-          sudo apt-get install -y lld-"$LLVM_VER" libstdc++-14-dev ninja-build pkg-config \
-            zlib1g-dev libssl-dev liburing-dev
-          sudo apt-get install -y libzlib-ng-dev || true
+          pacman -Syu --noconfirm --needed \
+            base-devel clang lld cmake ninja ccache openssl zlib-ng-compat \
+            liburing pkgconf git ca-certificates
+          clang++ --version
+          cmake --version
+          pkg-config --modversion zlib openssl liburing
 
       - name: Sanity check C++23
         run: |
-          clang++-"$LLVM_VER" -std=c++23 -x c++ -o /tmp/cpp23-probe - <<'EOF'
+          clang++ -std=c++23 -x c++ -o /tmp/cpp23-probe - <<'EOF'
           #include <expected>
           #include <print>
           int main() {
@@ -38,13 +39,13 @@ jobs:
           /tmp/cpp23-probe
 
       - name: Configure
-        run: >
-          cmake -S . -B build -G Ninja
-          -DCMAKE_C_COMPILER=clang-"$LLVM_VER"
-          -DCMAKE_CXX_COMPILER=clang++-"$LLVM_VER"
-          -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-"$LLVM_VER"
-          -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          -DCYANE_WERROR=ON
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCYANE_WERROR=ON
 
       - name: Build
         run: cmake --build build -j
@@ -57,22 +58,26 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    env:
+      CCACHE_DIR: /root/.cache/ccache
+      # 容器内 LSan 依赖 ptrace，关闭 leak 检查，保留 ASan/UBSan 内存与未定义行为检查。
+      ASAN_OPTIONS: detect_leaks=0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Install C++23 toolchain
+      - name: Install toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y lsb-release wget software-properties-common gnupg
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh "$LLVM_VER"
-          sudo apt-get install -y lld-"$LLVM_VER" libstdc++-14-dev ninja-build pkg-config \
-            zlib1g-dev libssl-dev liburing-dev
+          pacman -Syu --noconfirm --needed \
+            base-devel clang lld cmake ninja ccache openssl zlib-ng-compat \
+            liburing pkgconf git ca-certificates
+          clang++ --version
+          cmake --version
+          pkg-config --modversion zlib openssl liburing
 
       - name: Sanity check C++23
         run: |
-          clang++-"$LLVM_VER" -std=c++23 -x c++ -o /tmp/cpp23-probe - <<'EOF'
+          clang++ -std=c++23 -x c++ -o /tmp/cpp23-probe - <<'EOF'
           #include <expected>
           #include <print>
           int main() {
@@ -84,15 +89,15 @@ jobs:
           /tmp/cpp23-probe
 
       - name: Configure with sanitizers
-        run: >
-          cmake -S . -B build -G Ninja
-          -DCMAKE_C_COMPILER=clang-"$LLVM_VER"
-          -DCMAKE_CXX_COMPILER=clang++-"$LLVM_VER"
-          -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-"$LLVM_VER"
-          -DCMAKE_BUILD_TYPE=Debug
-          -DCYANE_SANITIZE=ON
-          -DCYANE_LTO=OFF
-          -DCYANE_WERROR=ON
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCYANE_SANITIZE=ON \
+            -DCYANE_LTO=OFF \
+            -DCYANE_WERROR=ON
 
       - name: Build
         run: cmake --build build -j
