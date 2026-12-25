@@ -60,6 +60,7 @@ java/build/
 .idea/
 .clangd/
 .cache/
+.zcode/
 .zcodeignore
 *.swp
 .DS_Store
