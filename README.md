@@ -123,7 +123,7 @@ cmake --build build -j4
 
 另外建议装 `ninja` 后改用 `-G Ninja`，比 Make 并行调度更高效。
 
-GitHub Actions（`.github/workflows/ci.yml`）使用 `archlinux:base-devel` 容器，包基线与本机 CachyOS 对齐（Clang 23 / GCC 16 libstdc++ / CMake 4.5 / Ninja / OpenSSL 4.1 / zlib-ng-compat / liburing），分别执行 RelWithDebInfo 与 ASan+UBSan 构建；测试通过 `ctest --test-dir build` 运行，工作目录已固定为源码根以保证 `assets/`、`data/` 相对路径可用。
+GitHub Actions（`.github/workflows/ci.yml`）使用 `archlinux:base-devel` 容器，包基线与本机 CachyOS 对齐（Clang 23 / GCC 16 libstdc++ / CMake 4.5 / Ninja / OpenSSL 4.1 / liburing），分别执行 RelWithDebInfo 与 ASan+UBSan 构建；测试通过 `ctest --test-dir build` 运行，工作目录已固定为源码根以保证 `assets/`、`data/` 相对路径可用。
 
 迭代时尽量只跑相关用例，避免每次等待全部 627 项：
 

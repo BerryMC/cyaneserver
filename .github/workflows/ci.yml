@@ -5,7 +5,7 @@ on:
   pull_request:
 
 # 构建环境与本地 CachyOS（Arch 系滚动发行版）保持同一包基线：
-# Clang 23 / GCC 16 libstdc++ / CMake 4.5 / Ninja / OpenSSL 4.1 / zlib-ng / liburing。
+# Clang 23 / GCC 16 libstdc++ / CMake 4.5 / Ninja / OpenSSL 4.1 / liburing（zlib 使用 Arch 自带标准实现）。
 # 不再依赖 Ubuntu 24.04 + apt.llvm.org 的旧 LLVM 与 libstdc++ 组合。
 jobs:
   build:
@@ -19,7 +19,7 @@ jobs:
       - name: Install toolchain
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel clang lld cmake ninja ccache openssl zlib-ng-compat \
+            base-devel clang lld cmake ninja ccache openssl \
             liburing pkgconf git ca-certificates
           clang++ --version
           cmake --version
@@ -69,7 +69,7 @@ jobs:
       - name: Install toolchain
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel clang lld cmake ninja ccache openssl zlib-ng-compat \
+            base-devel clang lld cmake ninja ccache openssl \
             liburing pkgconf git ca-certificates
           clang++ --version
           cmake --version
