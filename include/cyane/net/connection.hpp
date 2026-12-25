@@ -326,6 +326,8 @@ private:
     void send_recipe_book_init();
     [[nodiscard]] std::vector<std::string> unlock_recipes(
         std::span<const std::string> recipe_ids);
+    [[nodiscard]] std::vector<std::string> lock_recipes(
+        std::span<const std::string> recipe_ids);
     [[nodiscard]] bool handle_play_recipe_info(ByteSpan payload);
     [[nodiscard]] bool handle_play_advancement_tab(ByteSpan payload);
     [[nodiscard]] bool recipe_allowed(const item::Recipe& recipe) const;
@@ -339,6 +341,20 @@ private:
     void trigger_advancements(
         std::string_view trigger,
         const game::advancement::detail::EventContext& event);
+    [[nodiscard]] bool grant_advancement_criterion(
+        const game::advancement::AdvancementDefinition& definition, std::string_view criterion,
+        std::deque<std::string>& pending_recipes);
+    [[nodiscard]] bool revoke_advancement_criterion(
+        const game::advancement::AdvancementDefinition& definition, std::string_view criterion);
+    void apply_advancement_rewards(
+        const game::advancement::AdvancementDefinition& definition,
+        std::deque<std::string>& pending_recipes);
+    void grant_advancement_event(
+        std::string_view trigger, const game::advancement::detail::EventContext& event,
+        std::deque<std::string>& pending_recipes);
+    void resolve_pending_recipe_advancements(std::deque<std::string>& pending_recipes);
+    void execute_remote_command(const RemoteCommand& command);
+    void send_command_feedback(const RemoteCommand& command, std::string_view message, bool error);
 
     Socket socket_;
     std::string peer_;

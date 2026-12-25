@@ -17,6 +17,23 @@
 
 namespace cyane::item {
 
+// CraftingManager.init 最先注册的 11 个动态特殊配方（网络 ID 0..10）
+inline constexpr std::array<std::string_view, 11> kDynamicRecipeIds{
+    "minecraft:armordye",          "minecraft:bookcloning",     "minecraft:mapcloning",
+    "minecraft:mapextending",      "minecraft:fireworks",       "minecraft:repairitem",
+    "minecraft:tippedarrow",       "minecraft:bannerduplicate", "minecraft:banneraddpattern",
+    "minecraft:shielddecoration",  "minecraft:shulkerboxcoloring",
+};
+
+[[nodiscard]] inline bool is_dynamic_recipe_id(std::string_view id) noexcept {
+    for (const auto dynamic : kDynamicRecipeIds) {
+        if (dynamic == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // 原料的一个可选物品。对应 vanilla ItemStack 的 metadata 语义：
 // 未指定 data 时为 32767（通配），见 Ingredient.apply。
 struct IngredientAlt {
@@ -85,6 +102,15 @@ public:
 
     [[nodiscard]] bool empty() const noexcept { return recipes_.empty(); }
     [[nodiscard]] std::size_t size() const noexcept { return recipes_.size(); }
+    [[nodiscard]] const std::vector<Recipe>& recipes() const noexcept { return recipes_; }
+    [[nodiscard]] const Recipe* find_by_id(std::string_view recipe_id) const noexcept {
+        for (const auto& recipe : recipes_) {
+            if (recipe.id == recipe_id) {
+                return &recipe;
+            }
+        }
+        return nullptr;
+    }
 
     // 3x3 网格匹配（rows/cols 为网格实际尺寸，2x2 合成格传 2,2）
     [[nodiscard]] std::optional<Recipe> find(const std::array<ItemStack, 9>& grid,

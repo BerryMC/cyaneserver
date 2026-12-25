@@ -4292,6 +4292,218 @@ void command_scoreboard(CommandSender& sender, Server& server, const Args& args)
     feedback_error(sender, cmd::usage_text(kUsage));
 }
 
+[[nodiscard]] std::string ascii_lower(std::string_view text) {
+    std::string out{text};
+    for (auto& ch : out) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+[[nodiscard]] std::vector<EntityRef> command_players(CommandSender& sender, Server& server,
+                                                     std::string_view token) {
+    std::vector<EntityRef> players;
+    if (cmd::is_selector(token)) {
+        const auto result = resolve_targets(sender, server, token, TargetMode::entity_list);
+        send_notice(sender, result);
+        if (!result.error.empty()) {
+            feedback_error(sender, result.error);
+            return players;
+        }
+        for (const auto& entity : result.entities) {
+            if (entity.is_player) {
+                players.push_back(entity);
+            }
+        }
+        if (players.empty()) {
+            feedback_error(sender, "No player was found");
+        }
+        return players;
+    }
+    if (const auto player = get_player(sender, server, token); player) {
+        players.push_back(*player);
+    }
+    return players;
+}
+
+[[nodiscard]] bool send_remote_command(CommandSender& sender, Server& server,
+                                       const EntityRef& target, net::RemoteCommand request) {
+    request.feedback_player = sender.is_player() ? sender.player_entity_id() : 0;
+    if (auto* hub = server.hub(); hub != nullptr && hub->send_command(target.entity_id, std::move(request))) {
+        return true;
+    }
+    feedback_error(sender, std::format("Player '{}' cannot be found", target.name));
+    return false;
+}
+
+[[nodiscard]] std::string advancement_action_usage(std::string_view action) {
+    return std::format("/advancement {} <player> <only|until|from|through|everything>", action);
+}
+
+[[nodiscard]] std::string advancement_mode_usage(std::string_view action, std::string_view mode) {
+    if (mode == "only") {
+        return std::format("/advancement {} <player> only <advancement> [criterion]", action);
+    }
+    if (mode == "until" || mode == "from" || mode == "through") {
+        return std::format("/advancement {} <player> {} <advancement>", action, mode);
+    }
+    return std::format("/advancement {} <player> everything", action);
+}
+
+void command_advancement(CommandSender& sender, Server& server, const Args& args) {
+    static constexpr std::string_view kUsage = "/advancement <grant|revoke|test> <player>";
+    static constexpr std::string_view kTestUsage =
+        "/advancement test <player> <advancement> [criterion]";
+    if (args.empty()) {
+        feedback_error(sender, cmd::usage_text(kUsage));
+        return;
+    }
+    const std::string_view action = args[0];
+    if (action == "test") {
+        if (args.size() < 3 || args.size() > 4) {
+            feedback_error(sender, cmd::usage_text(kTestUsage));
+            return;
+        }
+        const auto target = get_player(sender, server, args[1]);
+        if (!target) {
+            return;
+        }
+        const auto* manager = server.advancement_manager();
+        const auto* definition = manager != nullptr ? manager->find(args[2]) : nullptr;
+        if (definition == nullptr) {
+            feedback_error(sender,
+                           std::format("No advancement was found by the name '{}'", args[2]));
+            return;
+        }
+        std::string criterion;
+        if (args.size() == 4) {
+            if (!definition->criteria.contains(std::string{args[3]})) {
+                feedback_error(sender, std::format(
+                                           "The advancement '{}' does not contain the criterion '{}'",
+                                           definition->id, args[3]));
+                return;
+            }
+            criterion = args[3];
+        }
+        net::RemoteCommand request;
+        request.kind = net::RemoteCommand::Kind::advancement;
+        request.action = "test";
+        request.target = definition->id;
+        request.criterion = std::move(criterion);
+        (void)send_remote_command(sender, server, *target, std::move(request));
+        return;
+    }
+    if (action != "grant" && action != "revoke") {
+        feedback_error(sender, cmd::usage_text(kUsage));
+        return;
+    }
+    const std::string action_str{action};
+    if (args.size() < 3) {
+        feedback_error(sender, cmd::usage_text(advancement_action_usage(action)));
+        return;
+    }
+    const auto target = get_player(sender, server, args[1]);
+    if (!target) {
+        return;
+    }
+    const std::string_view mode = args[2];
+    const bool valid_mode =
+        mode == "only" || mode == "until" || mode == "from" || mode == "through" ||
+        mode == "everything";
+    if (!valid_mode) {
+        feedback_error(sender, cmd::usage_text(advancement_action_usage(action)));
+        return;
+    }
+
+    std::string advancement_id;
+    std::string criterion;
+    if (mode == "everything") {
+        if (args.size() != 3) {
+            feedback_error(sender, cmd::usage_text(advancement_mode_usage(action, mode)));
+            return;
+        }
+    } else {
+        if (args.size() < 4) {
+            feedback_error(sender, cmd::usage_text(advancement_mode_usage(action, mode)));
+            return;
+        }
+        const auto* manager = server.advancement_manager();
+        const auto* definition = manager != nullptr ? manager->find(args[3]) : nullptr;
+        if (definition == nullptr) {
+            feedback_error(sender,
+                           std::format("No advancement was found by the name '{}'", args[3]));
+            return;
+        }
+        if (mode == "only" && args.size() == 5) {
+            if (!definition->criteria.contains(std::string{args[4]})) {
+                feedback_error(sender, std::format(
+                                           "The advancement '{}' does not contain the criterion '{}'",
+                                           definition->id, args[4]));
+                return;
+            }
+            criterion = args[4];
+        } else if (args.size() != 4) {
+            feedback_error(sender, cmd::usage_text(advancement_mode_usage(action, mode)));
+            return;
+        }
+        advancement_id = definition->id;
+    }
+
+    net::RemoteCommand request;
+    request.kind = net::RemoteCommand::Kind::advancement;
+    request.action = action_str;
+    request.mode = std::string{mode};
+    request.target = std::move(advancement_id);
+    request.criterion = std::move(criterion);
+    (void)send_remote_command(sender, server, *target, std::move(request));
+}
+
+void command_recipe(CommandSender& sender, Server& server, const Args& args) {
+    static constexpr std::string_view kUsage = "/recipe <give|take> [player] <name|*>";
+    if (args.size() < 2) {
+        feedback_error(sender, cmd::usage_text(kUsage));
+        return;
+    }
+    const std::string action = ascii_lower(args[0]);
+    if (action != "give" && action != "take") {
+        feedback_error(sender, cmd::usage_text(kUsage));
+        return;
+    }
+    if (args.size() < 3) {
+        feedback_error(sender, cmd::usage_text(kUsage));
+        return;
+    }
+    const auto targets = command_players(sender, server, args[1]);
+    if (targets.empty()) {
+        return;
+    }
+
+    std::string recipe_id = "*";
+    if (args[2] != "*") {
+        const auto canonical = game::advancement::canonical_resource_location(args[2]);
+        const std::string lookup = canonical ? *canonical : std::string{args[2]};
+        const auto* crafting = server.crafting();
+        const auto* recipe = crafting != nullptr ? crafting->find_by_id(lookup) : nullptr;
+        if (recipe == nullptr) {
+            if (item::is_dynamic_recipe_id(lookup)) {
+                feedback_error(sender, std::format("{} is an unsupported recipe", args[2]));
+            } else {
+                feedback_error(sender, std::format("{} is an unknown recipe", args[2]));
+            }
+            return;
+        }
+        recipe_id = recipe->id;
+    }
+
+    for (const auto& target : targets) {
+        net::RemoteCommand request;
+        request.kind = net::RemoteCommand::Kind::recipe;
+        request.action = action;
+        request.target = recipe_id;
+        (void)send_remote_command(sender, server, target, std::move(request));
+    }
+}
+
 }  // namespace
 
 bool CommandDispatcher::execute(CommandSender& sender, Server& server, std::string_view text) {
@@ -4368,6 +4580,14 @@ bool CommandDispatcher::execute(CommandSender& sender, Server& server, std::stri
     }
     if (cmd_name == "give") {
         command_give(sender, server, args);
+        return true;
+    }
+    if (cmd_name == "advancement") {
+        command_advancement(sender, server, args);
+        return true;
+    }
+    if (cmd_name == "recipe") {
+        command_recipe(sender, server, args);
         return true;
     }
     if (cmd_name == "clear") {
@@ -4649,6 +4869,45 @@ std::vector<std::string> CommandDispatcher::tab_complete(const CommandSender& se
             }
         }
     };
+    const auto add_advancements = [&] {
+        const auto* manager = server.advancement_manager();
+        if (manager == nullptr) {
+            return;
+        }
+        for (const auto& [id, definition] : manager->all()) {
+            (void)definition;
+            if (starts_with_ignore_case(id, prefix)) {
+                matches.push_back(id);
+            }
+        }
+    };
+    const auto add_advancement_criteria = [&](std::string_view advancement_id) {
+        const auto* manager = server.advancement_manager();
+        const auto* definition = manager != nullptr ? manager->find(advancement_id) : nullptr;
+        if (definition == nullptr) {
+            return;
+        }
+        for (const auto& [name, criterion] : definition->criteria) {
+            (void)criterion;
+            if (starts_with_ignore_case(name, prefix)) {
+                matches.push_back(name);
+            }
+        }
+    };
+    const auto add_recipes = [&] {
+        if (const auto* crafting = server.crafting(); crafting != nullptr) {
+            for (const auto& recipe : crafting->recipes()) {
+                if (starts_with_ignore_case(recipe.id, prefix)) {
+                    matches.push_back(recipe.id);
+                }
+            }
+        }
+        for (const auto dynamic : item::kDynamicRecipeIds) {
+            if (starts_with_ignore_case(dynamic, prefix)) {
+                matches.emplace_back(dynamic);
+            }
+        }
+    };
     const auto arg_at = [&](std::size_t index) -> std::string_view {
         return index < args.size() ? args[index] : std::string_view{};
     };
@@ -4682,6 +4941,35 @@ std::vector<std::string> CommandDispatcher::tab_complete(const CommandSender& se
             add_players();
         } else if (arg_index == 1) {
             add_items();
+        }
+    } else if (command == "advancement") {
+        if (arg_index == 0) {
+            add_matching(std::array<std::string_view, 3>{"grant", "revoke", "test"});
+        } else if (arg_index == 1) {
+            add_players();
+        } else if (arg_at(0) == "grant" || arg_at(0) == "revoke") {
+            if (arg_index == 2) {
+                add_matching(std::array<std::string_view, 5>{"only", "until", "from", "through",
+                                                             "everything"});
+            } else if (arg_index == 3 && arg_at(2) != "everything") {
+                add_advancements();
+            } else if (arg_index == 4 && arg_at(2) == "only") {
+                add_advancement_criteria(arg_at(3));
+            }
+        } else if (arg_at(0) == "test") {
+            if (arg_index == 2) {
+                add_advancements();
+            } else if (arg_index == 3) {
+                add_advancement_criteria(arg_at(2));
+            }
+        }
+    } else if (command == "recipe") {
+        if (arg_index == 0) {
+            add_matching(std::array<std::string_view, 2>{"give", "take"});
+        } else if (arg_index == 1) {
+            add_players();
+        } else if (arg_index == 2) {
+            add_recipes();
         }
     } else if (command == "clear") {
         if (arg_index == 0) {

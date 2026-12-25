@@ -1,4 +1,5 @@
 #include <string>
+#include <algorithm>
 #include <vector>
 
 #include "cyane/game/command.hpp"
@@ -248,4 +249,71 @@ CYANE_TEST(command_permission_levels_match_vanilla) {
     level1.messages.clear();
     CYANE_CHECK(game::CommandDispatcher::execute(level1, *srv, "kill @a"));
     CYANE_CHECK(first_message(level1).find("permission") != std::string::npos);
+}
+
+CYANE_TEST(command_advancement_and_recipe_usage_and_tab_completion) {
+    auto settings = ServerConfig::from(*Config::parse(kDefaultServerToml));
+    CYANE_CHECK(settings.has_value());
+    settings->world_dir = std::filesystem::temp_directory_path() / "cyane-test-command-adv";
+    auto server = Server::create(std::move(*settings));
+    CYANE_CHECK(server.has_value());
+    auto* srv = server->get();
+    CYANE_CHECK(srv->advancement_manager() != nullptr);
+    CYANE_CHECK(srv->crafting() != nullptr);
+    Recorder console;
+
+    console.messages.clear();
+    CYANE_CHECK(game::CommandDispatcher::execute(console, *srv, "advancement"));
+    CYANE_CHECK(first_message(console).find("/advancement <grant|revoke|test> <player>") !=
+                std::string::npos);
+
+    console.messages.clear();
+    CYANE_CHECK(game::CommandDispatcher::execute(console, *srv, "advancement grant"));
+    CYANE_CHECK(first_message(console).find("/advancement grant <player>") != std::string::npos);
+
+    console.messages.clear();
+    CYANE_CHECK(game::CommandDispatcher::execute(console, *srv, "advancement nope Bob"));
+    CYANE_CHECK(first_message(console).find("/advancement <grant|revoke|test> <player>") !=
+                std::string::npos);
+
+    console.messages.clear();
+    CYANE_CHECK(game::CommandDispatcher::execute(console, *srv, "advancement test"));
+    CYANE_CHECK(first_message(console).find("/advancement test <player> <advancement>") !=
+                std::string::npos);
+
+    console.messages.clear();
+    CYANE_CHECK(game::CommandDispatcher::execute(
+        console, *srv, "advancement grant Ghost only minecraft:story/root"));
+    CYANE_CHECK(first_message(console).find("cannot be found") != std::string::npos);
+
+    console.messages.clear();
+    CYANE_CHECK(game::CommandDispatcher::execute(console, *srv, "recipe give"));
+    CYANE_CHECK(first_message(console).find("/recipe <give|take> [player] <name|*>") !=
+                std::string::npos);
+
+    console.messages.clear();
+    CYANE_CHECK(game::CommandDispatcher::execute(console, *srv, "recipe nope Bob"));
+    CYANE_CHECK(first_message(console).find("/recipe <give|take> [player] <name|*>") !=
+                std::string::npos);
+
+    console.messages.clear();
+    CYANE_CHECK(game::CommandDispatcher::execute(console, *srv, "recipe give Ghost *"));
+    CYANE_CHECK(first_message(console).find("cannot be found") != std::string::npos);
+
+    const auto has = [](const std::vector<std::string>& values, std::string_view expected) {
+        return std::ranges::find(values, expected) != values.end();
+    };
+    const auto modes =
+        game::CommandDispatcher::tab_complete(console, *srv, "/advancement grant Bob ");
+    CYANE_CHECK(has(modes, "only"));
+    CYANE_CHECK(has(modes, "through"));
+    CYANE_CHECK(has(modes, "everything"));
+
+    const auto criteria = game::CommandDispatcher::tab_complete(
+        console, *srv, "/advancement grant Bob only minecraft:story/root ");
+    CYANE_CHECK(has(criteria, "crafting_table"));
+
+    const auto recipes = game::CommandDispatcher::tab_complete(console, *srv, "/recipe give Bob ");
+    CYANE_CHECK(has(recipes, "minecraft:stone_pickaxe"));
+    CYANE_CHECK(has(recipes, "minecraft:armordye"));
 }

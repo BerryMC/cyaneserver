@@ -189,9 +189,14 @@ void Connection::drain_mailbox() {
         return;
     }
     std::vector<HubMessage> pending;
+    std::vector<std::shared_ptr<const RemoteCommand>> commands;
     {
         std::lock_guard<std::mutex> lock(hub_entry_->mailbox_mutex);
         pending.swap(hub_entry_->mailbox);
+        commands.swap(hub_entry_->command_mailbox);
+    }
+    for (const auto& command : commands) {
+        execute_remote_command(*command);
     }
     for (const auto& msg : pending) {
         if (msg.kill_flag) {

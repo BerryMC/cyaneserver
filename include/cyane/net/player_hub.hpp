@@ -37,6 +37,17 @@ struct PlayerSnapshot {
 // DamageSource 的分类（保护类附魔按来源给不同权重）
 enum class DamageKind : std::uint8_t { melee, fire, fall, explosion, projectile, magic };
 
+// 需要在目标连接线程执行的命令（/advancement、/recipe）；结果由目标连接回发给发送者
+struct RemoteCommand {
+    enum class Kind : std::uint8_t { advancement, recipe };
+    Kind kind{Kind::advancement};
+    std::string action;    // grant/revoke/test 或 give/take
+    std::string mode;      // only/until/from/through/everything（test 为空）
+    std::string target;    // 进度 id 或配方 id/"*"
+    std::string criterion;
+    std::uint32_t feedback_player{0};  // 0 表示控制台
+};
+
 // 待投递给某连接的逻辑消息（未编码），由目标连接在自己的 reactor 线程取出后
 // 调用自身 send_packet，从而各自正确压缩/加密。
 struct HubMessage {
@@ -88,6 +99,7 @@ public:
         PlayerSnapshot snapshot;
         std::mutex mailbox_mutex;
         std::vector<HubMessage> mailbox;
+        std::vector<std::shared_ptr<const RemoteCommand>> command_mailbox;
     };
 
     // 登记新玩家，返回其 Entry（连接持有以取自己的收件箱）
@@ -274,6 +286,18 @@ public:
         HubMessage msg{};
         msg.clear_flag = true;
         it->second->mailbox.push_back(std::move(msg));
+        return true;
+    }
+
+    bool send_command(std::uint32_t target_id, RemoteCommand command) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = players_.find(target_id);
+        if (it == players_.end()) {
+            return false;
+        }
+        auto request = std::make_shared<const RemoteCommand>(std::move(command));
+        std::lock_guard<std::mutex> mlock(it->second->mailbox_mutex);
+        it->second->command_mailbox.push_back(std::move(request));
         return true;
     }
 

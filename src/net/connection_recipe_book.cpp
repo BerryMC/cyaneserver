@@ -76,6 +76,33 @@ std::vector<std::string> Connection::unlock_recipes(
     return newly_unlocked;
 }
 
+std::vector<std::string> Connection::lock_recipes(
+    std::span<const std::string> recipe_ids) {
+    std::vector<std::string> locked;
+    if (context_.crafting == nullptr || state_ != proto::State::play) {
+        return locked;
+    }
+    std::vector<std::int32_t> removed;
+    for (const auto& id : recipe_ids) {
+        if (!unlocked_recipes_.erase(id)) {
+            continue;
+        }
+        displayed_recipes_.erase(id);
+        locked.push_back(id);
+        if (const auto network_id = context_.crafting->network_id_for(id); network_id) {
+            removed.push_back(*network_id);
+        }
+    }
+    if (!removed.empty()) {
+        std::ranges::sort(removed);
+        ByteWriter out;
+        writers::write_recipe_book(out, writers::RecipeBookState::remove, recipe_book_gui_open_,
+                                   recipe_book_filtering_, removed);
+        send_packet(proto::play_cb::kUnlockRecipes, out.data());
+    }
+    return locked;
+}
+
 bool Connection::handle_play_recipe_info(ByteSpan payload) {
     ByteReader reader{payload};
     const auto purpose = reader.varint();

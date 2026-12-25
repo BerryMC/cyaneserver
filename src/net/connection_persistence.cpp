@@ -133,64 +133,97 @@ void Connection::save_player_data() {
     }
 }
 
-void Connection::trigger_advancements(
-    std::string_view trigger, const game::advancement::detail::EventContext& event) {
-    if (context_.advancement_manager == nullptr || state_ != proto::State::play) return;
+void Connection::apply_advancement_rewards(
+    const game::advancement::AdvancementDefinition& definition,
+    std::deque<std::string>& pending_recipes) {
+    // AdvancementRewards.apply：原版 1.12.2 资产只使用 experience / recipes
+    if (definition.rewards.experience != 0) {
+        add_experience(definition.rewards.experience);
+    }
+    if (!definition.rewards.recipes.empty()) {
+        if (context_.crafting != nullptr) {
+            for (auto& recipe : unlock_recipes(definition.rewards.recipes)) {
+                pending_recipes.push_back(std::move(recipe));
+            }
+        } else {
+            for (const auto& recipe : definition.rewards.recipes) {
+                pending_recipes.push_back(recipe);
+            }
+        }
+    }
+    const auto announce =
+        game::advancement::detail::advancement_announcement_json(definition, username_);
+    if (!announce.empty() &&
+        (context_.game_rules == nullptr ||
+         context_.game_rules->get_bool("announceAdvancements"))) {
+        ByteWriter chat;
+        chat.string(announce);
+        chat.u8(0);  // position：0 = 聊天框
+        if (context_.hub != nullptr) {
+            context_.hub->broadcast_all(proto::play_cb::kChatMessage, chat.data());
+        } else {
+            send_packet(proto::play_cb::kChatMessage, chat.data());
+        }
+    }
+}
 
-    std::deque<std::string> pending_recipes;
-    const auto grant_event = [&](std::string_view event_trigger,
-                                 const game::advancement::detail::EventContext& event_context) {
-        for (const auto& [id, definition] : context_.advancement_manager->all()) {
-            (void)id;
-            const auto* before = advancement_progress_.find_progress(definition.id);
-            const bool was_done = before != nullptr && before->is_done();
-            bool granted = false;
-            for (const auto& [name, criterion] : definition.criteria) {
-                if (criterion.trigger == event_trigger &&
-                    game::advancement::detail::trigger_matches(criterion, event_context) &&
-                    advancement_progress_.grant_criterion(definition, name)) {
-                    advancement_progress_changed_.insert(definition.id);
-                    granted = true;
-                }
-            }
-            if (!granted || was_done) continue;
-            const auto* after = advancement_progress_.find_progress(definition.id);
-            if (after == nullptr || !after->is_done()) continue;
-
-            // AdvancementRewards.apply：原版 1.12.2 资产只使用 experience / recipes
-            if (definition.rewards.experience != 0) {
-                add_experience(definition.rewards.experience);
-            }
-            if (!definition.rewards.recipes.empty()) {
-                if (context_.crafting != nullptr) {
-                    for (auto& recipe : unlock_recipes(definition.rewards.recipes)) {
-                        pending_recipes.push_back(std::move(recipe));
-                    }
-                } else {
-                    for (const auto& recipe : definition.rewards.recipes) {
-                        pending_recipes.push_back(recipe);
-                    }
-                }
-            }
-            const auto announce =
-                game::advancement::detail::advancement_announcement_json(definition, username_);
-            if (!announce.empty() &&
-                (context_.game_rules == nullptr ||
-                 context_.game_rules->get_bool("announceAdvancements"))) {
-                ByteWriter chat;
-                chat.string(announce);
-                chat.u8(0);  // position：0 = 聊天框
-                if (context_.hub != nullptr) {
-                    context_.hub->broadcast_all(proto::play_cb::kChatMessage, chat.data());
-                } else {
-                    send_packet(proto::play_cb::kChatMessage, chat.data());
-                }
-            }
+bool Connection::grant_advancement_criterion(
+    const game::advancement::AdvancementDefinition& definition, std::string_view criterion,
+    std::deque<std::string>& pending_recipes) {
+    const auto* before = advancement_progress_.find_progress(definition.id);
+    const bool was_done = before != nullptr && before->is_done();
+    if (!advancement_progress_.grant_criterion(definition, criterion)) {
+        const auto* progress = advancement_progress_.find_progress(definition.id);
+        if (progress != nullptr && progress->is_done()) {
             ensure_advancement_visibility(definition.id);
         }
-    };
+        return false;
+    }
+    advancement_progress_changed_.insert(definition.id);
+    const auto* after = advancement_progress_.find_progress(definition.id);
+    if (after != nullptr && after->is_done()) {
+        if (!was_done) {
+            apply_advancement_rewards(definition, pending_recipes);
+        }
+        ensure_advancement_visibility(definition.id);
+    }
+    return true;
+}
 
-    grant_event(trigger, event);
+bool Connection::revoke_advancement_criterion(
+    const game::advancement::AdvancementDefinition& definition, std::string_view criterion) {
+    if (!advancement_progress_.revoke_criterion(definition, criterion)) {
+        return false;
+    }
+    advancement_progress_changed_.insert(definition.id);
+    const auto* progress = advancement_progress_.find_progress(definition.id);
+    if (progress == nullptr || !progress->has_progress()) {
+        ensure_advancement_visibility(definition.id);
+    }
+    return true;
+}
+
+void Connection::grant_advancement_event(
+    std::string_view trigger, const game::advancement::detail::EventContext& event,
+    std::deque<std::string>& pending_recipes) {
+    for (const auto& [id, definition] : context_.advancement_manager->all()) {
+        (void)id;
+        // 原版完成后会注销监听器，已完成的进度不再响应事件（可选 criteria 也如此）
+        const auto* before = advancement_progress_.find_progress(definition.id);
+        if (before != nullptr && before->is_done()) {
+            continue;
+        }
+        for (const auto& [name, criterion] : definition.criteria) {
+            if (criterion.trigger == trigger &&
+                game::advancement::detail::trigger_matches(criterion, event)) {
+                (void)grant_advancement_criterion(definition, name, pending_recipes);
+            }
+        }
+    }
+}
+
+void Connection::resolve_pending_recipe_advancements(
+    std::deque<std::string>& pending_recipes) {
     // 配方奖励会继续触发 recipe_unlocked（原版 unlockRecipes → RecipeBookServer）
     std::size_t guard = 0;
     while (!pending_recipes.empty() && guard++ < 4096) {
@@ -198,8 +231,17 @@ void Connection::trigger_advancements(
         pending_recipes.pop_front();
         game::advancement::detail::EventContext recipe_event;
         recipe_event.recipe = recipe;
-        grant_event("minecraft:recipe_unlocked", recipe_event);
+        grant_advancement_event("minecraft:recipe_unlocked", recipe_event, pending_recipes);
     }
+}
+
+void Connection::trigger_advancements(
+    std::string_view trigger, const game::advancement::detail::EventContext& event) {
+    if (context_.advancement_manager == nullptr || state_ != proto::State::play) return;
+
+    std::deque<std::string> pending_recipes;
+    grant_advancement_event(trigger, event, pending_recipes);
+    resolve_pending_recipe_advancements(pending_recipes);
     if (!advancement_info_initialized_) {
         initialize_advancement_info();
     } else {

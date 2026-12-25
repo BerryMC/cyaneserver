@@ -6,8 +6,10 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "cyane/core/config.hpp"
+#include "cyane/game/command.hpp"
 #include "cyane/game/server.hpp"
 #include "cyane/item/item_stack.hpp"
 #include "cyane/proto/frame.hpp"
@@ -44,6 +46,7 @@ public:
     [[nodiscard]] std::uint16_t bound_port() const noexcept { return server_->network().bound_port(); }
     [[nodiscard]] bool ready() const noexcept { return bound_port() != 0; }
     [[nodiscard]] bool is_online_mode() const noexcept { return server_->config().online_mode; }
+    [[nodiscard]] cyane::Server* server() const noexcept { return server_.get(); }
 
 private:
     std::unique_ptr<cyane::Server> server_;
@@ -208,6 +211,7 @@ CYANE_TEST(integration_login_start_enters_world) {
     bool saw_chunk = false;
     bool saw_position_look = false;
     bool saw_disconnect = false;
+    std::int32_t own_entity_id = 0;
     for (int i = 0; i < 2000 && (!saw_chunk || !saw_position_look); ++i) {
         auto packet = client->receive_compressed_packet();
         if (!packet) {
@@ -217,6 +221,7 @@ CYANE_TEST(integration_login_start_enters_world) {
         const std::int32_t id = pr.varint().value_or(-1);
         if (id == cyane::proto::play_cb::kJoinGame) {
             saw_join_game = true;
+            own_entity_id = pr.i32().value_or(0);
         } else if (id == cyane::proto::play_cb::kKeepAlive) {
             respond_keepalive(pr);
         } else if (id == cyane::proto::play_cb::kChunkData) {
@@ -295,6 +300,173 @@ CYANE_TEST(integration_login_start_enters_world) {
     CYANE_CHECK(saw_stick_recipe);
     CYANE_CHECK(saw_advancement_info);
     CYANE_CHECK(saw_stick_advancement);
+    CYANE_CHECK(own_entity_id != 0);
+
+    auto* srv = server->server();
+    CYANE_CHECK(srv != nullptr);
+    if (srv == nullptr) {
+        return;
+    }
+    struct ConsoleRecorder : cyane::game::CommandSender {
+        std::vector<std::string> messages;
+        void send_feedback(std::string_view message, bool /*is_error*/) override {
+            messages.emplace_back(message);
+        }
+        [[nodiscard]] std::string_view name() const noexcept override { return "Server"; }
+        [[nodiscard]] bool is_player() const noexcept override { return false; }
+        [[nodiscard]] std::uint8_t op_level() const noexcept override { return 4; }
+    };
+    struct PlayerRecorder : cyane::game::CommandSender {
+        std::int32_t entity_id{0};
+        void send_feedback(std::string_view, bool) override {}
+        [[nodiscard]] std::string_view name() const noexcept override { return "Notch"; }
+        [[nodiscard]] bool is_player() const noexcept override { return true; }
+        [[nodiscard]] std::uint8_t op_level() const noexcept override { return 4; }
+        [[nodiscard]] std::uint32_t player_entity_id() const noexcept override {
+            return static_cast<std::uint32_t>(entity_id);
+        }
+    };
+    ConsoleRecorder console;
+    auto read_until = [&](auto&& matches, int limit = 20000) {
+        for (int i = 0; i < limit; ++i) {
+            auto packet = client->receive_compressed_packet();
+            if (!packet) {
+                return false;
+            }
+            cyane::ByteReader pr{*packet};
+            const auto id = pr.varint().value_or(-1);
+            if (id == cyane::proto::play_cb::kKeepAlive) {
+                respond_keepalive(pr);
+                continue;
+            }
+            if (id == cyane::proto::play_cb::kDisconnect) {
+                return false;
+            }
+            if (matches(id, pr, *packet)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 控制台 /advancement grant：目标连接执行并回发 AdvancementInfo（含 story/root）
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        console, *srv, "advancement grant Notch only minecraft:story/root"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const& raw) {
+        if (id != cyane::proto::play_cb::kAdvancements) {
+            return false;
+        }
+        (void)pr.boolean();
+        const std::string_view payload{reinterpret_cast<const char*>(raw.data()), raw.size()};
+        return payload.find("minecraft:story/root") != std::string_view::npos;
+    }));
+
+    // 控制台 /recipe give：UnlockRecipes ADD 400（stone_pickaxe）
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        console, *srv, "recipe give Notch minecraft:stone_pickaxe"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+        if (id != cyane::proto::play_cb::kUnlockRecipes) {
+            return false;
+        }
+        const auto state = pr.varint().value_or(-1);
+        (void)pr.boolean();
+        (void)pr.boolean();
+        const auto count = pr.varint().value_or(0);
+        for (std::int32_t j = 0; j < count; ++j) {
+            if (state == 1 && pr.varint().value_or(-1) == 400) {
+                return true;
+            }
+        }
+        return false;
+    }));
+
+    PlayerRecorder player;
+    player.entity_id = own_entity_id;
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        player, *srv, "recipe give Notch minecraft:stone_pickaxe"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+        if (id != cyane::proto::play_cb::kChatMessage) {
+            return false;
+        }
+        const auto json = pr.string().value_or("");
+        return json.find("already has a recipe for Stone Pickaxe") != std::string::npos;
+    }));
+
+    // 控制台 /recipe take：UnlockRecipes REMOVE 400
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        console, *srv, "recipe take Notch minecraft:stone_pickaxe"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+        if (id != cyane::proto::play_cb::kUnlockRecipes) {
+            return false;
+        }
+        const auto state = pr.varint().value_or(-1);
+        (void)pr.boolean();
+        (void)pr.boolean();
+        const auto count = pr.varint().value_or(0);
+        for (std::int32_t j = 0; j < count; ++j) {
+            if (state == 2 && pr.varint().value_or(-1) == 400) {
+                return true;
+            }
+        }
+        return false;
+    }));
+
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        player, *srv, "recipe take Notch minecraft:stone_pickaxe"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+        if (id != cyane::proto::play_cb::kChatMessage) {
+            return false;
+        }
+        const auto json = pr.string().value_or("");
+        return json.find("doesn't have the recipe for Stone Pickaxe") != std::string::npos;
+    }));
+
+    // 玩家发送者 /advancement test：远端结果回发到发送者聊天框
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        player, *srv, "advancement test Notch minecraft:story/root"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+        if (id != cyane::proto::play_cb::kChatMessage) {
+            return false;
+        }
+        const auto json = pr.string().value_or("");
+        return json.find("Player Notch has completed advancement 'minecraft:story/root'") !=
+               std::string::npos;
+    }));
+
+    // 撤销后应收到 AdvancementInfo 移除，test 返回未完成
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        console, *srv, "advancement revoke Notch only minecraft:story/root"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const& raw) {
+        if (id != cyane::proto::play_cb::kAdvancements) {
+            return false;
+        }
+        (void)pr.boolean();
+        const std::string_view payload{reinterpret_cast<const char*>(raw.data()), raw.size()};
+        return payload.find("minecraft:story/root") != std::string_view::npos;
+    }));
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        player, *srv, "advancement test Notch minecraft:story/root"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+        if (id != cyane::proto::play_cb::kChatMessage) {
+            return false;
+        }
+        const auto json = pr.string().value_or("");
+        return json.find("Player Notch has not completed advancement 'minecraft:story/root'") !=
+               std::string::npos;
+    }));
+
+    // 仅授予单个 criterion：完成进度并回发成功反馈
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(
+        player, *srv, "advancement grant Notch only minecraft:story/root crafting_table"));
+    CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+        if (id != cyane::proto::play_cb::kChatMessage) {
+            return false;
+        }
+        const auto json = pr.string().value_or("");
+        return json.find(
+                   "Granted the criterion 'crafting_table' of advancement 'minecraft:story/root' "
+                   "to Notch") != std::string::npos;
+    }));
 }
 
 CYANE_TEST(integration_old_protocol_gets_outdated_message) {

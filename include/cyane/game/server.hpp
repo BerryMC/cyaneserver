@@ -150,6 +150,7 @@ public:
     // GameRules（主世界）
     [[nodiscard]] world::GameRules& game_rules() noexcept { return world_info_.game_rules; }
     [[nodiscard]] const world::GameRules& game_rules() const noexcept { return world_info_.game_rules; }
+    [[nodiscard]] const item::CraftingRegistry* crafting() const noexcept { return crafting_.get(); }
     // CommandGameRule.notifyGameRuleChange：reducedDebugInfo 变化时广播 EntityStatus 22/23
     void notify_game_rule_change(std::string_view rule);
     // 难度
