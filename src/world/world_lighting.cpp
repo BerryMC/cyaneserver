@@ -349,6 +349,35 @@ void World::tick_light(std::size_t budget) {
     process_light_locked(budget);
 }
 
+std::uint8_t World::sky_light_at(std::int32_t wx, std::int32_t wy, std::int32_t wz) {
+    if (wy < 0 || wy >= kChunkSizeY || !has_skylight_) {
+        return 0;
+    }
+    const auto pos = ChunkPos::from_world(wx, wz);
+    if (!pos) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock{mutex_};
+    if (find_locked(*pos) == nullptr) {
+        return 0;
+    }
+    // 与 light_at 一致：未照亮区块先按原版算法补齐天空光（不连带邻区块、不物化区块）。
+    ensure_chunk_light_locked(*pos, false);
+    return light_get_locked(LightType::Sky, LightPos{wx, wy, wz});
+}
+
+std::vector<ChunkPos> World::loaded_chunk_positions() const {
+    std::lock_guard<std::mutex> lock{mutex_};
+    std::vector<ChunkPos> out;
+    out.reserve(chunks_.size());
+    for (const auto& [key, stored] : chunks_) {
+        (void)stored;
+        out.push_back(ChunkPos{static_cast<std::int32_t>(key >> 32),
+                               static_cast<std::int32_t>(key & 0xFFFFFFFFll)});
+    }
+    return out;
+}
+
 void World::flush_light() {
     std::lock_guard<std::mutex> lock{mutex_};
     drain_light_locked();

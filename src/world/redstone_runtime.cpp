@@ -37,7 +37,130 @@ thread_local const RedstoneRuntime* tls_active_runtime = nullptr;
     return id == 93 || id == 94 || id == 149 || id == 150;
 }
 
+[[nodiscard]] bool is_pressure_plate_id(std::uint16_t id) noexcept {
+    return id == 70 || id == 72 || id == 147 || id == 148;
+}
+
+[[nodiscard]] bool is_weighted_pressure_plate_id(std::uint16_t id) noexcept {
+    return id == 147 || id == 148;
+}
+
+[[nodiscard]] bool is_daylight_sensor_id(std::uint16_t id) noexcept {
+    return id == 151 || id == 178;
+}
+
+[[nodiscard]] std::int64_t chunk_key(std::int32_t cx, std::int32_t cz) noexcept {
+    return (static_cast<std::int64_t>(cx) << 32) | static_cast<std::uint32_t>(cz);
+}
+
+[[nodiscard]] BlockPos3 unpack_pos(std::int64_t key) noexcept {
+    const auto pos = unpack_block_pos(key);
+    return {pos.x, pos.y, pos.z};
+}
+
+// BlockBasePressurePlate.PRESSURE_AABB.offset(pos)：x/z 内缩 0.125..0.875，高 0.25。
+constexpr double kPressurePlateMin = 0.125;
+constexpr double kPressurePlateMax = 0.875;
+constexpr double kPressurePlateHeight = 0.25;
+
+// BlockBasePressurePlate.tickRate=20；BlockPressurePlateWeighted.tickRate=10。
+constexpr std::int64_t kPressurePlateTickRate = 20;
+constexpr std::int64_t kWeightedPressurePlateTickRate = 10;
+
+// TileEntityDaylightDetector.update：world.getTotalWorldTime() % 20 == 0 时 updatePower。
+constexpr std::int64_t kDaylightUpdateInterval = 20;
+
+constexpr float kPi = 3.14159265358979323846F;
+constexpr float kTwoPi = 6.28318530717958647692F;
+constexpr double kPiDouble = 3.14159265358979323846;
+constexpr double kTwoPiDouble = 6.28318530717958647692;
+
+// WorldProvider.calculateCelestialAngle(worldTime, 1.0F)（0..1 的一天相位）。
+[[nodiscard]] float celestial_angle(std::int64_t world_time) noexcept {
+    const auto ticks = static_cast<std::int32_t>(world_time % 24000);
+    float f = (static_cast<float>(ticks) + 1.0F) / 24000.0F - 0.25F;
+    if (f < 0.0F) {
+        f += 1.0F;
+    }
+    if (f > 1.0F) {
+        f -= 1.0F;
+    }
+    const float curve =
+        1.0F - static_cast<float>((std::cos(static_cast<double>(f) * kPiDouble) + 1.0) / 2.0);
+    return f + (curve - f) / 3.0F;
+}
+
+[[nodiscard]] std::uint8_t plate_strength(std::uint16_t state) noexcept {
+    const auto id = block_id(state);
+    const auto meta = static_cast<std::uint8_t>(state_meta(state));
+    if (id == 70 || id == 72) {
+        return meta != 0 ? 15 : 0;
+    }
+    return meta;
+}
+
 }  // namespace
+
+float celestial_angle_radians(std::int64_t world_time) noexcept {
+    return celestial_angle(world_time) * kTwoPi;
+}
+
+std::int32_t skylight_subtracted(std::int64_t world_time, float rain_strength,
+                                 float thunder_strength) noexcept {
+    // World.getSunBrightnessFactor(1.0F)
+    const float angle = celestial_angle(world_time);
+    float brightness =
+        1.0F - (static_cast<float>(std::cos(static_cast<double>(angle) * kTwoPiDouble)) * 2.0F +
+                0.5F);
+    brightness = std::clamp(brightness, 0.0F, 1.0F);
+    brightness = 1.0F - brightness;
+    brightness = static_cast<float>(static_cast<double>(brightness) *
+                                    (1.0 - static_cast<double>(rain_strength * 5.0F) / 16.0));
+    brightness = static_cast<float>(static_cast<double>(brightness) *
+                                    (1.0 - static_cast<double>(thunder_strength * 5.0F) / 16.0));
+    // World.calculateSkylightSubtracted(1.0F)
+    return static_cast<std::int32_t>((1.0F - brightness) * 11.0F);
+}
+
+std::uint8_t daylight_detector_power(std::uint8_t sky_light, std::int32_t sky_subtracted,
+                                     std::int64_t world_time, bool inverted) noexcept {
+    auto power = static_cast<std::int32_t>(sky_light) - sky_subtracted;
+    float angle = celestial_angle_radians(world_time);
+    if (inverted) {
+        power = 15 - power;
+    }
+    if (power > 0 && !inverted) {
+        const float wrap = angle < kPi ? 0.0F : kTwoPi;
+        angle += (wrap - angle) * 0.2F;
+        // Java Math.round(float) = floor(a + 0.5F)
+        power = static_cast<std::int32_t>(std::floor(
+            static_cast<float>(power) * static_cast<float>(std::cos(static_cast<double>(angle))) +
+            0.5F));
+    }
+    return static_cast<std::uint8_t>(std::clamp(power, 0, 15));
+}
+
+std::optional<PressurePlateSound> pressure_plate_sound(std::uint16_t old_state,
+                                                       std::uint16_t new_state) noexcept {
+    const auto old_id = block_id(old_state);
+    const auto new_id = block_id(new_state);
+    if (old_id != new_id || !is_pressure_plate_id(new_id)) {
+        return std::nullopt;
+    }
+    const bool was_pressed = state_meta(old_state) != 0;
+    const bool pressed = state_meta(new_state) != 0;
+    if (was_pressed == pressed) {
+        return std::nullopt;
+    }
+    switch (new_id) {
+        case 70:  // 石质：on 112/0.6，off 111/0.5
+            return PressurePlateSound{pressed ? 112 : 111, 0.3F, pressed ? 0.6F : 0.5F};
+        case 72:  // 木质：on 127/0.8，off 126/0.7
+            return PressurePlateSound{pressed ? 127 : 126, 0.3F, pressed ? 0.8F : 0.7F};
+        default:  // 测重（金属）：on 69/0.9，off 68/0.75
+            return PressurePlateSound{pressed ? 69 : 68, 0.3F, pressed ? 0.90000004F : 0.75F};
+    }
+}
 
 RedstoneRuntime::RedstoneRuntime(World& world) : RedstoneRuntime{world, Config{}} {}
 
@@ -84,6 +207,10 @@ void RedstoneRuntime::clear() {
     comparator_modes_.clear();
     repeater_seen_.clear();
     torch_toggles_.clear();
+    pressure_plates_.clear();
+    daylight_sensors_.clear();
+    scanned_chunks_.clear();
+    last_discovery_tick_.reset();
     tick_count_.store(0, std::memory_order_relaxed);
 }
 
@@ -107,6 +234,7 @@ bool RedstoneRuntime::is_normal_cube(std::uint16_t state) noexcept {
         case 93: case 94: case 149: case 150:  // repeater / comparator
         case 123: case 124:  // redstone lamp
         case 152:  // redstone block
+        case 151: case 178:  // daylight detector
             return false;
         default:
             return true;
@@ -118,6 +246,8 @@ bool RedstoneRuntime::can_provide_power(std::uint16_t state) noexcept {
     switch (id) {
         case 55: case 69: case 75: case 76: case 77: case 143:
         case 93: case 94: case 149: case 150: case 152:
+        case 70: case 72: case 147: case 148:  // pressure plates
+        case 151: case 178:  // daylight detectors
             return true;
         default:
             return false;
@@ -145,6 +275,12 @@ std::uint8_t RedstoneRuntime::weak_power(BlockPos3 source, std::uint16_t state,
     const auto id = block_id(state);
     if (id == 152) {
         return 15;
+    }
+    if (is_pressure_plate_id(id)) {
+        return plate_strength(state);
+    }
+    if (is_daylight_sensor_id(id)) {
+        return static_cast<std::uint8_t>(state_meta(state));
     }
     if (id == 69 || id == 77 || id == 143) {
         return (state_meta(state) & 0x08U) != 0 ? 15 : 0;
@@ -174,6 +310,10 @@ std::uint8_t RedstoneRuntime::strong_power_from_neighbor(
     BlockPos3 source, std::uint16_t state, Direction from_target_to_source) const {
     const auto id = block_id(state);
     const auto meta = static_cast<std::uint8_t>(state_meta(state));
+    if (is_pressure_plate_id(id)) {
+        // BlockBasePressurePlate.getStrongPower：仅 UP 面（正下方方块）得到强充能。
+        return from_target_to_source == Direction::up ? plate_strength(state) : 0;
+    }
     if (id == 69 || id == 77 || id == 143) {
         if ((meta & 0x08U) == 0) {
             return 0;
@@ -311,7 +451,212 @@ bool RedstoneRuntime::torch_burned_out(BlockPos3 position, std::uint64_t now,
     return toggles.size() >= 8;
 }
 
-std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
+std::optional<std::uint16_t> RedstoneRuntime::loaded_block_state(BlockPos3 position) const {
+    if (!in_height(position.y)) {
+        return std::nullopt;
+    }
+    const auto chunk_pos = ChunkPos::from_world(position.x, position.z);
+    if (!chunk_pos || !world_.contains(*chunk_pos)) {
+        return std::nullopt;
+    }
+    return world_.block_at(position.x, position.y, position.z);
+}
+
+RedstoneRuntime::PlateOccupancy RedstoneRuntime::plate_occupancy_at(
+    BlockPos3 position, std::span<const RedstoneEntitySample> entities) const noexcept {
+    PlateOccupancy occupancy;
+    const double min_x = position.x + kPressurePlateMin;
+    const double max_x = position.x + kPressurePlateMax;
+    const double min_y = position.y;
+    const double max_y = position.y + kPressurePlateHeight;
+    const double min_z = position.z + kPressurePlateMin;
+    const double max_z = position.z + kPressurePlateMax;
+    for (const auto& entity : entities) {
+        if (entity.width <= 0.0F || entity.height <= 0.0F) {
+            continue;
+        }
+        const double half = 0.5 * static_cast<double>(entity.width);
+        const double entity_min_x = entity.x - half;
+        const double entity_max_x = entity.x + half;
+        const double entity_min_y = entity.y;
+        const double entity_max_y = entity.y + static_cast<double>(entity.height);
+        const double entity_min_z = entity.z - half;
+        const double entity_max_z = entity.z + half;
+        // AxisAlignedBB.intersects：严格不等（贴边不算重叠）
+        if (!(entity_min_x < max_x && entity_max_x > min_x &&
+              entity_min_y < max_y && entity_max_y > min_y &&
+              entity_min_z < max_z && entity_max_z > min_z)) {
+            continue;
+        }
+        ++occupancy.all;
+        if (entity.living) {
+            ++occupancy.living;
+        }
+    }
+    return occupancy;
+}
+
+std::uint8_t RedstoneRuntime::pressure_plate_output_meta(
+    std::uint16_t state, const PlateOccupancy& occupancy) noexcept {
+    const auto id = block_id(state);
+    if (id == 70) {  // 石质：MOBS（仅 EntityLivingBase）
+        return occupancy.living > 0 ? 1 : 0;
+    }
+    if (id == 72) {  // 木质：EVERYTHING
+        return occupancy.all > 0 ? 1 : 0;
+    }
+    if (!is_weighted_pressure_plate_id(id)) {
+        return 0;
+    }
+    const auto max_weight = id == 147 ? std::size_t{15} : std::size_t{150};
+    const auto count = std::min(occupancy.all, max_weight);
+    if (count == 0) {
+        return 0;
+    }
+    // BlockPressurePlateWeighted.computeRedstoneStrength
+    const float fraction = static_cast<float>(count) / static_cast<float>(max_weight);
+    const auto power = static_cast<std::int32_t>(std::ceil(fraction * 15.0F));
+    return static_cast<std::uint8_t>(std::clamp(power, 0, 15));
+}
+
+std::int64_t RedstoneRuntime::pressure_plate_tick_rate(std::uint16_t state) noexcept {
+    return is_weighted_pressure_plate_id(block_id(state)) ? kWeightedPressurePlateTickRate
+                                                          : kPressurePlateTickRate;
+}
+
+void RedstoneRuntime::register_pressure_plate(BlockPos3 position, std::uint16_t state,
+                                              std::int64_t now) {
+    const auto id = block_id(state);
+    if (!is_pressure_plate_id(id)) {
+        return;
+    }
+    pressure_plates_.insert(pack_block_pos(position.x, position.y, position.z));
+    if (state_meta(state) != 0 && !scheduler_.is_scheduled(position, id)) {
+        (void)scheduler_.schedule(position, id, now, pressure_plate_tick_rate(state));
+    }
+}
+
+bool RedstoneRuntime::register_daylight_sensor(BlockPos3 position, std::uint16_t state) {
+    const auto id = block_id(state);
+    // BlockDaylightDetector.updatePower 在无天空光维度直接返回
+    if (!is_daylight_sensor_id(id) || !world_.has_skylight()) {
+        return false;
+    }
+    const auto key = pack_block_pos(position.x, position.y, position.z);
+    const auto it = daylight_sensors_.find(key);
+    if (it == daylight_sensors_.end()) {
+        daylight_sensors_.emplace(key, id);
+        return false;
+    }
+    if (it->second != id) {
+        it->second = id;
+        return true;
+    }
+    return false;
+}
+
+void RedstoneRuntime::prune_environment_blocks(
+    const std::unordered_set<std::int64_t>& loaded_chunks) {
+    for (auto it = pressure_plates_.begin(); it != pressure_plates_.end();) {
+        const auto pos = unpack_pos(*it);
+        const auto chunk_pos = ChunkPos::from_world(pos.x, pos.z);
+        if (!chunk_pos || !loaded_chunks.contains(chunk_key(chunk_pos->x, chunk_pos->z))) {
+            it = pressure_plates_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = daylight_sensors_.begin(); it != daylight_sensors_.end();) {
+        const auto pos = unpack_pos(it->first);
+        const auto chunk_pos = ChunkPos::from_world(pos.x, pos.z);
+        if (!chunk_pos || !loaded_chunks.contains(chunk_key(chunk_pos->x, chunk_pos->z))) {
+            it = daylight_sensors_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = scanned_chunks_.begin(); it != scanned_chunks_.end();) {
+        if (!loaded_chunks.contains(*it)) {
+            it = scanned_chunks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void RedstoneRuntime::discover_environment_blocks(
+    std::int64_t now, std::span<const RedstoneEntitySample> entities) {
+    if (last_discovery_tick_ &&
+        now - *last_discovery_tick_ < config_.discovery_interval_ticks) {
+        return;
+    }
+    last_discovery_tick_ = now;
+    const auto loaded_positions = world_.loaded_chunk_positions();
+    std::unordered_set<std::int64_t> loaded;
+    loaded.reserve(loaded_positions.size());
+    for (const auto& pos : loaded_positions) {
+        loaded.insert(chunk_key(pos.x, pos.z));
+    }
+    prune_environment_blocks(loaded);
+    if (config_.chunk_scan_budget == 0) {
+        return;
+    }
+    std::vector<ChunkPos> candidates;
+    candidates.reserve(loaded_positions.size());
+    for (const auto& pos : loaded_positions) {
+        if (!scanned_chunks_.contains(chunk_key(pos.x, pos.z))) {
+            candidates.push_back(pos);
+        }
+    }
+    if (candidates.empty()) {
+        return;
+    }
+    // 含实体样本的区块优先扫描，保证玩家/生物附近的压力板与阳光传感器尽快登记。
+    std::unordered_set<std::int64_t> hot;
+    hot.reserve(entities.size());
+    for (const auto& entity : entities) {
+        const auto pos = ChunkPos::from_world(entity.x, entity.z);
+        if (pos) {
+            hot.insert(chunk_key(pos->x, pos->z));
+        }
+    }
+    std::vector<ChunkPos> ordered;
+    ordered.reserve(candidates.size());
+    for (const auto& pos : candidates) {
+        if (hot.contains(chunk_key(pos.x, pos.z))) {
+            ordered.push_back(pos);
+        }
+    }
+    for (const auto& pos : candidates) {
+        if (!hot.contains(chunk_key(pos.x, pos.z))) {
+            ordered.push_back(pos);
+        }
+    }
+    const auto limit = std::min(config_.chunk_scan_budget, ordered.size());
+    for (std::size_t i = 0; i < limit; ++i) {
+        const auto pos = ordered[i];
+        std::vector<std::pair<BlockPos3, std::uint16_t>> plates;
+        std::vector<std::pair<BlockPos3, std::uint16_t>> sensors;
+        world_.scan_loaded_chunk(
+            pos, [&](std::int32_t x, std::int32_t y, std::int32_t z, std::uint16_t state) {
+                const auto id = block_id(state);
+                if (is_pressure_plate_id(id)) {
+                    plates.emplace_back(BlockPos3{x, y, z}, state);
+                } else if (is_daylight_sensor_id(id)) {
+                    sensors.emplace_back(BlockPos3{x, y, z}, state);
+                }
+            });
+        scanned_chunks_.insert(chunk_key(pos.x, pos.z));
+        for (const auto& [position, state] : plates) {
+            register_pressure_plate(position, state, now);
+        }
+        for (const auto& [position, state] : sensors) {
+            (void)register_daylight_sensor(position, state);
+        }
+    }
+}
+
+std::vector<RedstoneBlockChange> RedstoneRuntime::tick(const RedstoneTickInput& input) {
     std::vector<RedstoneBlockChange> changes;
     const auto now = static_cast<std::int64_t>(
         tick_count_.fetch_add(1, std::memory_order_relaxed) + 1);
@@ -392,6 +737,143 @@ std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
         enqueue_work(update.position, true);
     });
 
+    // ---- 压力板 / 阳光传感器 ----
+    discover_environment_blocks(now, input.entities);
+
+    const auto update_daylight_sensor = [&](BlockPos3 position, std::uint16_t state) {
+        if (!world_.has_skylight()) {
+            return;
+        }
+        const auto sky = world_.sky_light_at(position.x, position.y, position.z);
+        const bool inverted = block_id(state) == 178;
+        const auto desired = daylight_detector_power(
+            sky, input.skylight_subtracted, input.world_time, inverted);
+        apply_state(position, static_cast<std::uint16_t>((block_id(state) << 4) | desired));
+    };
+
+    // 变更位置先同步登记：压力板需在实体感应前进入登记表；
+    // 阳光传感器类型切换（151↔178，原版右键翻转）会立即 updatePower。
+    const auto sync_environment_position = [&](BlockPos3 position) {
+        const auto key = pack_block_pos(position.x, position.y, position.z);
+        const auto state = loaded_block_state(position);
+        if (!state) {
+            return;
+        }
+        const auto id = block_id(*state);
+        if (is_pressure_plate_id(id)) {
+            pressure_plates_.insert(key);
+            if (state_meta(*state) != 0 && !scheduler_.is_scheduled(position, id)) {
+                schedule_update(position, id, pressure_plate_tick_rate(*state));
+            }
+        } else {
+            pressure_plates_.erase(key);
+        }
+        if (is_daylight_sensor_id(id)) {
+            const bool kind_changed = register_daylight_sensor(position, *state);
+            if (kind_changed && input.environment) {
+                update_daylight_sensor(position, *state);
+            }
+        } else {
+            daylight_sensors_.erase(key);
+        }
+    };
+    for (const auto& position : pulled) {
+        sync_environment_position(position);
+    }
+
+    // 实体样本 → 登记压力板的占用计数。按实体包围盒枚举候选方块，
+    // 只对登记在表的压力板做精确 AABB 判定，避免 压力板×实体 全量交叉扫描。
+    std::unordered_map<std::int64_t, PlateOccupancy> occupancy;
+    if (input.environment && !pressure_plates_.empty() && !input.entities.empty()) {
+        for (const auto& entity : input.entities) {
+            if (entity.width <= 0.0F || entity.height <= 0.0F) {
+                continue;
+            }
+            const double half = 0.5 * static_cast<double>(entity.width);
+            const double entity_min_x = entity.x - half;
+            const double entity_max_x = entity.x + half;
+            const double entity_min_y = entity.y;
+            const double entity_max_y = entity.y + static_cast<double>(entity.height);
+            const double entity_min_z = entity.z - half;
+            const double entity_max_z = entity.z + half;
+            const auto bx0 = static_cast<std::int32_t>(std::floor(entity_min_x)) - 1;
+            const auto bx1 = static_cast<std::int32_t>(std::floor(entity_max_x)) + 1;
+            const auto by0 = static_cast<std::int32_t>(std::floor(entity_min_y)) - 1;
+            const auto by1 = static_cast<std::int32_t>(std::floor(entity_max_y)) + 1;
+            const auto bz0 = static_cast<std::int32_t>(std::floor(entity_min_z)) - 1;
+            const auto bz1 = static_cast<std::int32_t>(std::floor(entity_max_z)) + 1;
+            for (auto by = by0; by <= by1; ++by) {
+                if (!in_height(by)) {
+                    continue;
+                }
+                for (auto bz = bz0; bz <= bz1; ++bz) {
+                    for (auto bx = bx0; bx <= bx1; ++bx) {
+                        const auto key = pack_block_pos(bx, by, bz);
+                        if (!pressure_plates_.contains(key)) {
+                            continue;
+                        }
+                        if (!(entity_min_x < bx + kPressurePlateMax &&
+                              entity_max_x > bx + kPressurePlateMin &&
+                              entity_min_y < by + kPressurePlateHeight && entity_max_y > by &&
+                              entity_min_z < bz + kPressurePlateMax &&
+                              entity_max_z > bz + kPressurePlateMin)) {
+                            continue;
+                        }
+                        auto& entry = occupancy[key];
+                        ++entry.all;
+                        if (entity.living) {
+                            ++entry.living;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (input.environment) {
+        // 未受压压力板对应原版 onEntityCollision：本 tick 立即上电并排定 tickRate 后复检。
+        for (const auto& [key, entry] : occupancy) {
+            const auto position = unpack_pos(key);
+            const auto state = loaded_block_state(position);
+            if (!state) {
+                pressure_plates_.erase(key);
+                continue;
+            }
+            const auto id = block_id(*state);
+            if (!is_pressure_plate_id(id)) {
+                pressure_plates_.erase(key);
+                continue;
+            }
+            if (state_meta(*state) == 0) {
+                const auto desired = pressure_plate_output_meta(*state, entry);
+                if (desired != 0) {
+                    apply_state(position, static_cast<std::uint16_t>((id << 4) | desired));
+                    schedule_update(position, id, pressure_plate_tick_rate(*state));
+                }
+            } else if (!scheduled_this_tick.contains(key) &&
+                       !scheduler_.is_scheduled(position, id)) {
+                schedule_update(position, id, pressure_plate_tick_rate(*state));
+            }
+        }
+        // 阳光传感器：原版 TileEntityDaylightDetector 在 totalWorldTime % 20 == 0 时 updatePower。
+        if (input.total_world_time % kDaylightUpdateInterval == 0) {
+            for (auto it = daylight_sensors_.begin(); it != daylight_sensors_.end();) {
+                const auto position = unpack_pos(it->first);
+                const auto state = loaded_block_state(position);
+                if (!state) {
+                    ++it;
+                    continue;
+                }
+                if (!is_daylight_sensor_id(block_id(*state))) {
+                    it = daylight_sensors_.erase(it);
+                    continue;
+                }
+                update_daylight_sensor(position, *state);
+                ++it;
+            }
+        }
+    }
+
     std::size_t neighbor_processed = 0;
     std::vector<WorkItem> leftovers;
     while (!work.empty()) {
@@ -409,6 +891,17 @@ std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
             continue;
         }
         const auto position = item.position;
+        // 延迟 tick 也可能指向已卸载区块：不要因陈旧调度而物化/重载区块。
+        if (item.scheduled) {
+            const auto chunk_pos = ChunkPos::from_world(position.x, position.z);
+            if (!chunk_pos || !world_.contains(*chunk_pos)) {
+                // 区块重载后需重新扫描其中的压力板/阳光传感器（可能丢失本次调度）
+                if (chunk_pos) {
+                    scanned_chunks_.erase(chunk_key(chunk_pos->x, chunk_pos->z));
+                }
+                continue;
+            }
+        }
         const auto state = world_.block_at(position.x, position.y, position.z);
         const auto id = block_id(state);
         const auto pack_key = pack_block_pos(position.x, position.y, position.z);
@@ -425,11 +918,40 @@ std::vector<RedstoneBlockChange> RedstoneRuntime::tick() {
             comparator_outputs_.erase(pack_key);
             comparator_modes_.erase(pack_key);
         }
+        if (!is_pressure_plate_id(id) && !pressure_plates_.empty()) {
+            pressure_plates_.erase(pack_key);
+        }
+        if (!is_daylight_sensor_id(id) && !daylight_sensors_.empty()) {
+            daylight_sensors_.erase(pack_key);
+        }
         if (state == kStateAir) {
             continue;
         }
         const auto meta = static_cast<std::uint8_t>(state_meta(state));
 
+        if (is_pressure_plate_id(id)) {
+            pressure_plates_.insert(pack_key);
+            if (item.scheduled) {
+                const auto count = plate_occupancy_at(position, input.entities);
+                const auto desired = pressure_plate_output_meta(state, count);
+                if (desired != meta) {
+                    apply_state(position, static_cast<std::uint16_t>((id << 4) | desired));
+                }
+                if (desired > 0) {
+                    schedule_update(position, id, pressure_plate_tick_rate(state));
+                }
+            } else if (meta != 0 && !scheduler_.is_scheduled(position, id)) {
+                schedule_update(position, id, pressure_plate_tick_rate(state));
+            }
+            continue;
+        }
+        if (is_daylight_sensor_id(id)) {
+            const bool kind_changed = register_daylight_sensor(position, state);
+            if (kind_changed && input.environment) {
+                update_daylight_sensor(position, state);
+            }
+            continue;
+        }
         if (id == 55) {
             std::uint8_t power = 0;
             for (const auto direction : directions()) {

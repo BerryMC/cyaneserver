@@ -11,13 +11,16 @@ namespace cyane::net {
 namespace {
 constexpr std::string_view kTableWindowType = "minecraft:crafting_table";
 constexpr std::int16_t kTableGridCells = 9;
+// ContainerWorkbench 槽位顺序：0=结果、1..9=网格
+constexpr std::int16_t kTableResultSlot = 0;
+constexpr std::int16_t kTableGridStart = 1;
 // 工作台窗口玩家侧槽位：主背包 9..35 + 热区栏 36..44，共 36（背包本体另有 0..8 合成与手持）
 constexpr std::int16_t kTablePlayerSlots = 36;
 }
 
 // 1.12.2 工作台窗口：windowId=4、类型 "minecraft:crafting_table"。
 // OpenWindow 槽数=0（客户端据此渲染 3×3 GuiCrafting）；客户端容器实际 46 槽
-// （0-8 网格、9 结果、10-36 主背包、37-45 热区栏），与 apply_table_click 映射一致。
+// （0 结果、1-9 网格、10-36 主背包、37-45 热区栏），与 apply_table_click 映射一致。
 // 格内容持久化在 CraftingTableStore，结果即时计算不存储。
 void Connection::open_crafting_table(std::int64_t table_key) {
     if (context_.crafting_tables == nullptr) {
@@ -38,14 +41,14 @@ void Connection::open_crafting_table(std::int64_t table_key) {
     open.u8(0);
     send_packet(proto::play_cb::kOpenWindow, open.data());
 
-    // WindowItems (0x14)：46 槽（网格 9 + 结果 1 + 主背包 27 + 热区栏 9），同 NMS updateInventory
+    // WindowItems (0x14)：46 槽，顺序同 ContainerWorkbench（结果 1 + 网格 9 + 主背包/热区 36）
     ByteWriter items;
     items.u8(kCraftingTableWindowId);
     items.i16(kTableGridCells + 1 + kTablePlayerSlots);
+    item::write_slot(items, table_result_);
     for (const auto& cell : table_grid_) {
         item::write_slot(items, cell);
     }
-    item::write_slot(items, table_result_);
     for (std::size_t idx = 9; idx < 9 + kTablePlayerSlots; ++idx) {
         item::write_slot(items, inventory_.slot(idx));
     }
@@ -88,7 +91,7 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
     if (context_.game_mode == proto::game_mode::kCreative && cursor_item_.empty() && !clicked.empty()) {
         cursor_item_ = clicked;
     }
-    // 工作台容器自身 10 槽（0-8 格、9 结果）；客户端底栏/主背包点击以窗口 4、
+    // 工作台容器自身 10 槽（0 结果、1-9 网格）；客户端底栏/主背包点击以窗口 4、
     // slot 10..45 上报（10..36 主背包 9..35，37..45 热区栏 36..44）
     if (slot >= 10 && slot <= 45) {
         // slot 10..36 → 主背包 9..35；slot 37..45 → 热区栏 36..44（idx = slot - 1）
@@ -156,14 +159,14 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
         send_slot(-1, -1, cursor_item_);
         return;
     }
-    if (slot < 0 || slot >= kTableGridCells + 1) {
+    if (slot < 0 || slot >= kTableGridStart + kTableGridCells) {
         if (slot < 0) {
             cursor_item_ = item::ItemStack::air();
         }
         return;
     }
 
-    if (slot == 9) {
+    if (slot == kTableResultSlot) {
         // 结果槽：左/右键取走整份产物（消耗一份材料），shift 自动进背包
         if (table_result_.empty()) {
             return;
@@ -201,12 +204,13 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
                 }
             }
         }
-        send_slot(kCraftingTableWindowId, 9, table_result_);
+        send_slot(kCraftingTableWindowId, kTableResultSlot, table_result_);
         send_slot(-1, -1, cursor_item_);
         return;
     }
 
-    auto& cell = table_grid_[static_cast<std::size_t>(slot)];
+    const auto cell_index = static_cast<std::size_t>(slot - kTableGridStart);
+    auto& cell = table_grid_[cell_index];
 
     if (mode == 1) {
         // shift：整叠进玩家背包；放不下的部分留在原格
@@ -215,15 +219,15 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
         }
         auto moving = cell;
         cell = item::ItemStack::air();
-        context_.crafting_tables->set_cell(open_table_key_, static_cast<std::size_t>(slot), cell);
+        context_.crafting_tables->set_cell(open_table_key_, cell_index, cell);
         const item::ItemStack leftover = give_item(moving);
         if (!leftover.empty()) {
             cell = leftover;
-            context_.crafting_tables->set_cell(open_table_key_, static_cast<std::size_t>(slot), cell);
+            context_.crafting_tables->set_cell(open_table_key_, cell_index, cell);
         }
         table_result_ = compute_table_result();
         send_slot(kCraftingTableWindowId, slot, cell);
-        send_slot(kCraftingTableWindowId, 9, table_result_);
+        send_slot(kCraftingTableWindowId, kTableResultSlot, table_result_);
         send_slot(-1, -1, cursor_item_);
         return;
     }
@@ -232,7 +236,7 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
         const auto fresh = compute_table_result();
         if (fresh.id != table_result_.id || fresh.count != table_result_.count) {
             table_result_ = fresh;
-            send_slot(kCraftingTableWindowId, 9, table_result_);
+            send_slot(kCraftingTableWindowId, kTableResultSlot, table_result_);
         }
     };
 
@@ -249,7 +253,7 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
         } else {
             std::swap(cell, cursor_item_);
         }
-        context_.crafting_tables->set_cell(open_table_key_, static_cast<std::size_t>(slot), cell);
+        context_.crafting_tables->set_cell(open_table_key_, cell_index, cell);
         refresh_result();
         send_slot(kCraftingTableWindowId, slot, cell);
         send_slot(-1, -1, cursor_item_);
@@ -267,7 +271,7 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
                 } else {
                     cursor_item_.count = cell.count;
                 }
-                context_.crafting_tables->set_cell(open_table_key_, static_cast<std::size_t>(slot), cell);
+                context_.crafting_tables->set_cell(open_table_key_, cell_index, cell);
                 refresh_result();
                 send_slot(kCraftingTableWindowId, slot, cell);
                 send_slot(-1, -1, cursor_item_);
@@ -285,7 +289,7 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
             if (cell.count == 0) {
                 cell = item::ItemStack::air();
             }
-            context_.crafting_tables->set_cell(open_table_key_, static_cast<std::size_t>(slot), cell);
+            context_.crafting_tables->set_cell(open_table_key_, cell_index, cell);
             refresh_result();
             send_slot(kCraftingTableWindowId, slot, cell);
             send_slot(-1, -1, cursor_item_);
@@ -297,7 +301,7 @@ void Connection::apply_table_click(std::int16_t slot, std::uint8_t button, std::
         if (cell.count == 0) {
             cell = item::ItemStack::air();
         }
-        context_.crafting_tables->set_cell(open_table_key_, static_cast<std::size_t>(slot), cell);
+        context_.crafting_tables->set_cell(open_table_key_, cell_index, cell);
         refresh_result();
         send_slot(kCraftingTableWindowId, slot, cell);
         send_slot(-1, -1, cursor_item_);

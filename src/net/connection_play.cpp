@@ -92,6 +92,9 @@ bool Connection::handle_play_inner(std::int32_t packet_id, ByteSpan payload) {
     if (packet_id == proto::play_sb::kRecipeDisplayed) {
         return handle_play_recipe_info(payload);
     }
+    if (packet_id == proto::play_sb::kCraftRecipe) {
+        return handle_play_craft_recipe(payload);
+    }
     if (packet_id == proto::play_sb::kAdvancementTab) {
         return handle_play_advancement_tab(payload);
     }
@@ -185,7 +188,7 @@ bool Connection::handle_play_position(std::int32_t packet_id, ByteSpan payload) 
     // 掉出世界底部（虚空）致死：y < -64 触发死亡界面
     // 旁观者不会受到任何伤害（vanilla capabilities.disableDamage = true）
     if (!dead_ && pos.y < -64.0 && context_.game_mode != proto::game_mode::kSpectator) {
-        kill_player();
+        kill_player(DeathCause::out_of_world);
     }
     broadcast_movement(pos);
     const auto chunk = world::ChunkPos::from_world(

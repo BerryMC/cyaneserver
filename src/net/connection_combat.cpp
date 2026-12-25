@@ -1,10 +1,13 @@
 #include "cyane/net/combat_rules.hpp"
 #include "cyane/net/connection.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <random>
 
 #include "cyane/core/log.hpp"
+#include "cyane/game/game_rule_effects.hpp"
+#include "cyane/game/server.hpp"
 #include "cyane/item/durability.hpp"
 #include "cyane/item/enchant_combat.hpp"
 #include "cyane/net/packet_writers.hpp"
@@ -12,8 +15,34 @@
 #include "cyane/item/item_tools.hpp"
 #include "cyane/world/mob_types.hpp"
 #include "cyane/net/mob_manager.hpp"
+#include "cyane/proto/json.hpp"
 
 namespace cyane::net {
+
+namespace {
+
+[[nodiscard]] std::string death_message_json(DeathCause cause, std::string_view player_name) {
+    const char* key = "death.attack.generic";
+    switch (cause) {
+        case DeathCause::fall: key = "death.attack.fall"; break;
+        case DeathCause::fire: key = "death.attack.onFire"; break;
+        case DeathCause::explosion: key = "death.attack.explosion"; break;
+        case DeathCause::magic: key = "death.attack.magic"; break;
+        case DeathCause::out_of_world: key = "death.attack.outOfWorld"; break;
+        case DeathCause::generic:
+        case DeathCause::projectile:
+            // 弹射物/生物击杀在原版带攻击者名，此处无攻击者信息时回落 generic，不臆造名字
+            break;
+    }
+    std::string out{"{\"translate\":"};
+    proto::append_json_string(out, key);
+    out += ",\"with\":[{\"text\":";
+    proto::append_json_string(out, player_name);
+    out += "}]}";
+    return out;
+}
+
+}  // namespace
 
 bool Connection::handle_play_client_command(ByteSpan payload) {
     // ClientCommand (0x03)：varint actionId。0=请求重生，1=请求统计
@@ -74,6 +103,27 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
     if (!species) {
         return true;
     }
+    const auto trigger_kill = [&](std::string_view nbt_id, double kx, double ky, double kz) {
+        game::advancement::detail::EventContext event;
+        game::advancement::detail::EntityContext killed;
+        killed.type = nbt_id;
+        killed.location = {.x = kx, .y = ky, .z = kz, .has_position = true,
+                           .dimension = dimension_, .has_dimension = true};
+        event.entity = killed;
+        game::advancement::detail::DamageSourceContext killing_blow;
+        killing_blow.is_projectile = false;
+        killing_blow.is_explosion = false;
+        killing_blow.is_fire = false;
+        killing_blow.is_magic = false;
+        killing_blow.bypasses_armor = false;
+        event.killing_blow = killing_blow;
+        event.dimension = dimension_;
+        event.x = kx;
+        event.y = ky;
+        event.z = kz;
+        event.has_position = true;
+        trigger_advancements("minecraft:player_killed_entity", event);
+    };
     if (*type == 1) {
         // ATTACK：挥臂动画 + 伤害
         ByteWriter anim;
@@ -200,8 +250,11 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
                     // 横扫伤害 = 1.0 * sweepingRatio，等级 0 时 ratio=0 → 无伤害只击退
                     const auto sweep = item::enchant::sweeping_ratio(
                         item::enchant::level_of(held, 22));
-                    (void)context_.mobs->damage(other.entity_id, sweep, player_pos_.x,
-                                                player_pos_.z, 0.4f, true);
+                    const auto sweep_hurt = context_.mobs->damage(
+                        other.entity_id, sweep, player_pos_.x, player_pos_.z, 0.4f, true);
+                    if (sweep_hurt.found && sweep_hurt.died) {
+                        trigger_kill(os->nbt_id, sweep_hurt.x, sweep_hurt.y, sweep_hurt.z);
+                    }
                 }
             }
             ByteWriter sweep_sound;
@@ -248,6 +301,7 @@ bool Connection::handle_play_use_entity(ByteSpan payload) {
         if (hurt.died) {
             // 死亡表现（EntityStatus 3 + 死亡音 + 掉落）由 Server 的死亡事件统一处理：
             // 实体保留 20 tick 播倒地动画后才真正删除，这里不再立即销毁/掉落，避免双份
+            trigger_kill(species->nbt_id, hurt.x, hurt.y, hurt.z);
             log::info("{} killed mob {} (type {})", username_, *target, mob->type);
         }
         return true;
@@ -308,11 +362,12 @@ void Connection::apply_damage(float amount, double from_x, double from_z) {
 }
 
 void Connection::apply_damage(float amount, double from_x, double from_z,
-                              const item::enchant::DamageSource& source) {
+                              const item::enchant::DamageSource& source, bool knockback) {
     if (dead_ || context_.game_mode == proto::game_mode::kCreative ||
         context_.game_mode == proto::game_mode::kSpectator) {
         return;  // 创造/旁观模式无敌（vanilla capabilities.disableDamage）
     }
+    if (!source.unblockable) {
     // 护甲减伤（ArmorUtil.getDamageAfterAbsorb，槽 5..8 = 头/胸/腿/脚）
     int armor = 0;
     for (std::size_t i = 5; i <= 8; ++i) {
@@ -358,6 +413,7 @@ void Connection::apply_damage(float amount, double from_x, double from_z,
             }
         }
     }
+    }
     // EntityLivingBase.attackEntityFrom 的受伤冷却：
     // hurtResistantTime > max/2（=10）时，伤害不高于上次则完全免疫，否则只补差值；
     // 否则重置冷却并按全额结算。
@@ -371,6 +427,19 @@ void Connection::apply_damage(float amount, double from_x, double from_z,
     } else {
         last_damage_ = amount;
         hurt_resistant_ticks_ = kMaxHurtResistantTicks;
+    }
+    if (source.fall) {
+        last_damage_cause_ = DeathCause::fall;
+    } else if (source.fire) {
+        last_damage_cause_ = DeathCause::fire;
+    } else if (source.explosion) {
+        last_damage_cause_ = DeathCause::explosion;
+    } else if (source.projectile) {
+        last_damage_cause_ = DeathCause::projectile;
+    } else if (source.magic) {
+        last_damage_cause_ = DeathCause::magic;
+    } else {
+        last_damage_cause_ = DeathCause::generic;
     }
     health_ = std::max(0.0f, health_ - amount);
     ByteWriter health;
@@ -393,24 +462,43 @@ void Connection::apply_damage(float amount, double from_x, double from_z,
     // EntityLivingBase.attackEntityFrom → knockBack(0.4)：服务端玩家的 motion 恒 0
     // （减半为恒等），水平 = 离攻击者方向 × 0.4；onGround 才有竖直踢（motionY/2 + 0.4，
     // 上限 0.4）；方向过近时随机抖动定向。合成后的速度经 SPacketEntityVelocity 下发。
-    double dx = player_pos_.x - from_x;
-    double dz = player_pos_.z - from_z;
-    static thread_local std::mt19937 kb_engine{std::random_device{}()};
-    while (dx * dx + dz * dz < 1.0e-4) {
-        dx = (std::uniform_real_distribution<double>(0.0, 1.0)(kb_engine) -
-              std::uniform_real_distribution<double>(0.0, 1.0)(kb_engine)) * 0.01;
-        dz = (std::uniform_real_distribution<double>(0.0, 1.0)(kb_engine) -
-              std::uniform_real_distribution<double>(0.0, 1.0)(kb_engine)) * 0.01;
+    if (knockback) {
+        double dx = player_pos_.x - from_x;
+        double dz = player_pos_.z - from_z;
+        static thread_local std::mt19937 kb_engine{std::random_device{}()};
+        while (dx * dx + dz * dz < 1.0e-4) {
+            dx = (std::uniform_real_distribution<double>(0.0, 1.0)(kb_engine) -
+                  std::uniform_real_distribution<double>(0.0, 1.0)(kb_engine)) * 0.01;
+            dz = (std::uniform_real_distribution<double>(0.0, 1.0)(kb_engine) -
+                  std::uniform_real_distribution<double>(0.0, 1.0)(kb_engine)) * 0.01;
+        }
+        const double len = std::sqrt(dx * dx + dz * dz);
+        const double velocity_x = dx / len * 0.4;
+        const double velocity_z = dz / len * 0.4;
+        const double velocity_y = player_on_ground_ ? 0.4 : 0.0;
+        ByteWriter velocity;
+        writers::write_entity_velocity(velocity, player_id_, velocity_x, velocity_y, velocity_z);
+        send_packet(proto::play_cb::kEntityVelocity, velocity.data());
     }
-    const double len = std::sqrt(dx * dx + dz * dz);
-    const double velocity_x = dx / len * 0.4;
-    const double velocity_z = dz / len * 0.4;
-    const double velocity_y = player_on_ground_ ? 0.4 : 0.0;
-    ByteWriter velocity;
-    writers::write_entity_velocity(velocity, player_id_, velocity_x, velocity_y, velocity_z);
-    send_packet(proto::play_cb::kEntityVelocity, velocity.data());
     if (health_ <= 0.0f) {
-        kill_player();
+        // entity_killed_player：原版由致命伤害来源触发；当前无法还原具体攻击者实体，
+        // 以空实体 + 伤害来源标志触发（无条件/仅伤害来源条件可匹配，指定实体条件 fail closed）
+        game::advancement::detail::EventContext event;
+        event.entity = game::advancement::detail::EntityContext{};
+        game::advancement::detail::DamageSourceContext killing_blow;
+        killing_blow.is_projectile = source.projectile;
+        killing_blow.is_explosion = source.explosion;
+        killing_blow.is_fire = source.fire;
+        killing_blow.is_magic = source.magic;
+        killing_blow.bypasses_armor = source.unblockable;
+        event.killing_blow = killing_blow;
+        event.dimension = dimension_;
+        event.x = player_pos_.x;
+        event.y = player_pos_.y;
+        event.z = player_pos_.z;
+        event.has_position = true;
+        trigger_advancements("minecraft:entity_killed_player", event);
+        kill_player(last_damage_cause_);
     }
 }
 
@@ -433,7 +521,7 @@ void Connection::spawn_dropped_item_at(double x, double y, double z, item::ItemS
     drop_stack(x, y - 0.3 + 1.62, z, std::move(stack), vx, vy, vz, 40);
 }
 
-void Connection::kill_player() {
+void Connection::kill_player(DeathCause cause) {
     if (dead_) {
         return;
     }
@@ -451,6 +539,29 @@ void Connection::kill_player() {
         cyane::ByteWriter status;
         writers::write_entity_status(status, player_id_, 3);
         context_.hub->broadcast(player_id_, proto::play_cb::kEntityStatus, status.data());
+    }
+
+    // EntityPlayerMP.onDeath：CombatEvent(ENTITY_DIED) 与 showDeathMessages 门控死亡消息
+    const bool show_death_messages =
+        context_.game_rules == nullptr || context_.game_rules->get_bool("showDeathMessages");
+    const std::string death_json = death_message_json(cause, username_);
+    {
+        ByteWriter combat;
+        combat.varint(2);  // SPacketCombatEvent.Event.ENTITY_DIED
+        combat.varint(static_cast<std::int32_t>(player_id_));
+        combat.i32(-1);    // 无明确的 BestAttacker 实体
+        combat.string(show_death_messages ? death_json : std::string{"{\"text\":\"\"}"});
+        send_packet(proto::play_cb::kCombatEvent, combat.data());
+    }
+    if (show_death_messages) {
+        ByteWriter chat;
+        chat.string(death_json);
+        chat.u8(0);  // position：0 = 聊天框
+        if (context_.hub != nullptr) {
+            context_.hub->broadcast_all(proto::play_cb::kChatMessage, chat.data());
+        } else {
+            send_packet(proto::play_cb::kChatMessage, chat.data());
+        }
     }
 
     // EntityPlayerMP.onDeath：keepInventory 为 true（或旁观者）时保留全部物品
@@ -480,11 +591,99 @@ void Connection::kill_player() {
     log::info("{} died", username_);
 }
 
+void Connection::apply_natural_regeneration() {
+    if (dead_ || state_ != proto::State::play || health_ <= 0.0f) {
+        return;
+    }
+    const bool enabled =
+        context_.game_rules == nullptr || context_.game_rules->get_bool("naturalRegeneration");
+    if (!enabled) {
+        return;
+    }
+    const auto difficulty =
+        context_.server != nullptr ? context_.server->difficulty() : context_.difficulty;
+    const float before = health_;
+    // EntityPlayer.onLivingUpdate：Peaceful 下每 20 tick 回 1 点
+    const auto peaceful = game::game_rule_effects::peaceful_regeneration_step(
+        true, difficulty, static_cast<std::int32_t>(ticks_existed_ % 20), health_, 20.0f, 20);
+    if (peaceful.heal_one_health) {
+        health_ = std::min(20.0f, health_ + 1.0f);
+    }
+    // FoodStats.onUpdate：当前服务器固定 food=20 / saturation=5（无饥饿系统），
+    // 饱食度分支每 10 tick 回复 min(saturation, 6)/6 点
+    const bool should_heal = health_ > 0.0f && health_ < 20.0f;
+    const auto food = game::game_rule_effects::natural_regeneration_step(
+        true, 20, 5.0f, should_heal, food_timer_, health_, difficulty);
+    if (food.branch != game::game_rule_effects::RegenerationBranch::None) {
+        food_timer_ = food.next_food_timer;
+    }
+    if (food.heal_amount > 0.0f) {
+        health_ = std::min(20.0f, health_ + food.heal_amount);
+    }
+    if (health_ > before) {
+        ByteWriter health;
+        health.f32(health_);
+        health.varint(20);
+        health.f32(5.0f);
+        send_packet(proto::play_cb::kUpdateHealth, health.data());
+    }
+}
+
+void Connection::apply_entity_cramming() {
+    if (dead_ || state_ != proto::State::play || context_.game_rules == nullptr) {
+        return;
+    }
+    const auto maximum = context_.game_rules->get_int("maxEntityCramming");
+    if (maximum <= 0) {
+        return;
+    }
+    constexpr double kPlayerHalfWidth = 0.3;
+    constexpr double kPlayerHeight = 1.8;
+    const double min_x = player_pos_.x - kPlayerHalfWidth;
+    const double max_x = player_pos_.x + kPlayerHalfWidth;
+    const double min_y = player_pos_.y;
+    const double max_y = player_pos_.y + kPlayerHeight;
+    const double min_z = player_pos_.z - kPlayerHalfWidth;
+    const double max_z = player_pos_.z + kPlayerHalfWidth;
+
+    std::size_t neighbors = 0;
+    if (context_.hub != nullptr) {
+        for (const auto& other : context_.hub->others(player_id_)) {
+            if (other.dimension != dimension_) {
+                continue;
+            }
+            if (other.x + kPlayerHalfWidth > min_x && other.x - kPlayerHalfWidth < max_x &&
+                other.y + kPlayerHeight > min_y && other.y < max_y &&
+                other.z + kPlayerHalfWidth > min_z && other.z - kPlayerHalfWidth < max_z) {
+                ++neighbors;
+            }
+        }
+    }
+    if (context_.mobs != nullptr) {
+        neighbors += context_.mobs->count_living_in_aabb(min_x, min_y, min_z, max_x, max_y, max_z);
+    }
+    if (!game::game_rule_effects::entity_cramming_roll_is_needed(maximum, neighbors)) {
+        return;
+    }
+    static thread_local std::mt19937 rng{std::random_device{}()};
+    const std::uint32_t roll = rng() & 3U;
+    if (!game::game_rule_effects::should_apply_entity_cramming(maximum, neighbors, neighbors, roll)) {
+        return;
+    }
+    item::enchant::DamageSource source;
+    source.unblockable = true;  // DamageSource.CRAMMING.setDamageBypassesArmor()
+    apply_damage(game::game_rule_effects::kEntityCrammingDamage, player_pos_.x, player_pos_.z,
+                 source, false);
+}
+
 void Connection::respawn_player() {
     dead_ = false;
     health_ = 20.0f;
     hurt_resistant_ticks_ = 0;
     last_damage_ = 0.0f;
+    ticks_existed_ = 0;
+    food_timer_ = 0;
+    last_damage_cause_ = DeathCause::generic;
     player_pos_ = spawn_point();
 
     // Respawn (0x35)：int dimension | byte difficulty | byte gameMode | string levelType

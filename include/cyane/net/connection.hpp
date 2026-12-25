@@ -125,6 +125,17 @@ struct ConnectionContext {
     const world::GameRules* game_rules{nullptr};
 };
 
+// 玩家死亡来源分类（用于 showDeathMessages 的死亡消息 key；原版需求不同伤害源）
+enum class DeathCause : std::uint8_t {
+    generic,
+    fall,
+    fire,
+    explosion,
+    projectile,
+    magic,
+    out_of_world,
+};
+
 class Connection final : public ReactorHandler {
 public:
     Connection(Socket socket, std::string peer, Reactor& reactor, ConnectionContext context);
@@ -260,8 +271,10 @@ private:
     // 生物攻击/爆炸命中玩家：扣血、受伤状态、击退、致死（由 mailbox 投递到本线程执行）
     void apply_damage(float amount, double from_x, double from_z);
     void apply_damage(float amount, double from_x, double from_z,
-                      const item::enchant::DamageSource& source);
-    void kill_player();
+                      const item::enchant::DamageSource& source, bool knockback = true);
+    void kill_player(DeathCause cause = DeathCause::generic);
+    void apply_natural_regeneration();
+    void apply_entity_cramming();
     void respawn_player();
     // 掉落物：生成、给自己补发已有、拾取入包
     void spawn_dropped_item(const DroppedItem& drop);
@@ -329,6 +342,7 @@ private:
     [[nodiscard]] std::vector<std::string> lock_recipes(
         std::span<const std::string> recipe_ids);
     [[nodiscard]] bool handle_play_recipe_info(ByteSpan payload);
+    [[nodiscard]] bool handle_play_craft_recipe(ByteSpan payload);
     [[nodiscard]] bool handle_play_advancement_tab(ByteSpan payload);
     [[nodiscard]] bool recipe_allowed(const item::Recipe& recipe) const;
     void initialize_advancement_info();
@@ -455,6 +469,10 @@ private:
     static constexpr std::int32_t kMaxHurtResistantTicks = 20;
     // EntityLivingBase.ticksSinceLastSwing：攻击冷却计数
     std::int32_t ticks_since_last_swing_{0};
+    // Entity.ticksExisted（自然回血/Peaceful 判定）与 FoodStats.foodTimer
+    std::int64_t ticks_existed_{0};
+    std::int32_t food_timer_{0};
+    DeathCause last_damage_cause_{DeathCause::generic};
     // Container.slotClick 的 QUICK_CRAFT 拖拽事务状态（窗口间共享）
     DragState drag_state_;
 

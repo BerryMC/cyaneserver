@@ -6,6 +6,7 @@
 #include <random>
 
 #include "cyane/item/item_tools.hpp"
+#include "cyane/game/game_rule_effects.hpp"
 #include "cyane/proto/packet_ids.hpp"
 #include "cyane/item/enchant_random.hpp"
 #include "cyane/world/dragon.hpp"
@@ -1042,8 +1043,31 @@ void MobManager::tick_dragon_locked(world::World& world,
     }
 }
 
+std::size_t MobManager::count_living_in_aabb(double min_x, double min_y, double min_z,
+                                             double max_x, double max_y,
+                                             double max_z) const {
+    std::lock_guard<std::mutex> lock{mutex_};
+    std::size_t count = 0;
+    for (const auto& mob : mobs_) {
+        if (mob.death_timer >= 0) {
+            continue;
+        }
+        const auto species = world::mob_type(mob.type);
+        if (!species) {
+            continue;
+        }
+        const double half_width = static_cast<double>(species->width) * 0.5;
+        if (mob.pos.x + half_width > min_x && mob.pos.x - half_width < max_x &&
+            mob.pos.y + static_cast<double>(species->height) > min_y && mob.pos.y < max_y &&
+            mob.pos.z + half_width > min_z && mob.pos.z - half_width < max_z) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 MobTickResult MobManager::tick(world::World& world, std::span<const PlayerSnapshot> players,
-                               bool daytime) {
+                               bool daytime, std::int32_t max_entity_cramming) {
     MobTickResult result;
     std::lock_guard<std::mutex> lock{mutex_};
     std::vector<std::uint32_t> to_remove;
@@ -1880,6 +1904,65 @@ MobTickResult MobManager::tick(world::World& world, std::span<const PlayerSnapsh
             self.velocity_z -= d1;
             other.velocity_x += d0;
             other.velocity_z += d1;
+        }
+    }
+
+    // EntityLivingBase.collideWithNearbyEntities：每 tick 对每个存活生物判定 1/4 随机挤压伤害
+    if (max_entity_cramming > 0) {
+        std::vector<world::Aabb> boxes;
+        boxes.reserve(mobs_.size());
+        for (const auto& mob : mobs_) {
+            const auto species = world::mob_type(mob.type);
+            if (!species || mob.death_timer >= 0) {
+                boxes.push_back({});
+                continue;
+            }
+            boxes.push_back(world::entity_box(mob.pos.x, mob.pos.y, mob.pos.z, species->width,
+                                              species->height));
+        }
+        const auto intersects = [](const world::Aabb& a, const world::Aabb& b) {
+            return !(a.max_x <= b.min_x || a.min_x >= b.max_x || a.max_y <= b.min_y ||
+                     a.min_y >= b.max_y || a.max_z <= b.min_z || a.min_z >= b.max_z);
+        };
+        for (std::size_t i = 0; i < mobs_.size(); ++i) {
+            Mob& mob = mobs_[i];
+            if (mob.type == 63 || mob.death_timer >= 0) {
+                continue;
+            }
+            const auto species = world::mob_type(mob.type);
+            if (!species) {
+                continue;
+            }
+            const auto& box = boxes[i];
+            std::size_t neighbors = 0;
+            for (std::size_t j = 0; j < mobs_.size(); ++j) {
+                if (j == i || mobs_[j].death_timer >= 0 || mobs_[j].type == 63) {
+                    continue;
+                }
+                if (intersects(box, boxes[j])) {
+                    ++neighbors;
+                }
+            }
+            for (const auto& player : players) {
+                if (player.dimension != dimension_) {
+                    continue;
+                }
+                const auto player_box = world::entity_box(player.x, player.y, player.z, 0.6f, 1.8f);
+                if (intersects(box, player_box)) {
+                    ++neighbors;
+                }
+            }
+            const std::uint32_t roll = static_cast<std::uint32_t>(rng()() & 3U);
+            if (!game::game_rule_effects::should_apply_entity_cramming(
+                    max_entity_cramming, neighbors, neighbors, roll)) {
+                continue;
+            }
+            mob.health -= game::game_rule_effects::kEntityCrammingDamage;
+            result.sounds.push_back(
+                MobSound{mob.entity_id, species->hurt_sound, mob.pos.x, mob.pos.y, mob.pos.z});
+            if (mob.health <= 0.0f) {
+                mob.death_timer = 20;
+            }
         }
     }
 

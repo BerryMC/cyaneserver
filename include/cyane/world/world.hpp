@@ -197,6 +197,11 @@ public:
         return static_cast<std::uint8_t>(std::max(sky, block));
     }
 
+    // 天空光只读查询：只取 LightType::Sky，不物化/不拷贝区块，未加载返回 0，无天空光维度恒为 0。
+    // 与 light_at 相同，区块尚未照亮时会惰性补齐该区块天空光（不连带邻区块）；
+    // 供阳光传感器等需要真实天光的运行期系统使用。
+    [[nodiscard]] std::uint8_t sky_light_at(std::int32_t wx, std::int32_t wy, std::int32_t wz);
+
     void tick_light(std::size_t budget = 65536);
     void flush_light();
 
@@ -264,6 +269,16 @@ public:
         std::lock_guard<std::mutex> lock{mutex_};
         return chunks_.size();
     }
+
+    // 已加载区块坐标快照（锁内复制，不物化区块）。运行期系统据此发现新加载/已卸载区块，
+    // 快照只保证调用瞬间有效，不得跨 tick 保存。
+    [[nodiscard]] std::vector<ChunkPos> loaded_chunk_positions() const;
+
+    // 只读遍历已加载区块内所有非空气方块：fn(wx, wy, wz, state)；不物化/不拷贝区块，
+    // 未加载区块直接返回。整段遍历持有世界锁：回调内不得再调用 World 的加锁接口，
+    // 也不得保存回调参数；用于红石传感器等一次性区块扫描。
+    template <typename Fn>
+    void scan_loaded_chunk(ChunkPos pos, Fn&& fn) const;
 
     // 世界区块只读快照（对应 vanilla world.ChunkCache）：寻路一类"同一批坐标读上千次"
     // 的只读负载用它。vanilla 的 ChunkCache 只**持有 Chunk 引用**（数组）不复制数据，
@@ -445,5 +460,32 @@ private:
     std::unique_ptr<LightEngine> light_engine_;
     BlockChangeObserver block_change_observer_;
 };
+
+template <typename Fn>
+void World::scan_loaded_chunk(ChunkPos pos, Fn&& fn) const {
+    std::lock_guard<std::mutex> lock{mutex_};
+    const auto* stored = find_locked(pos);
+    if (stored == nullptr) {
+        return;
+    }
+    const auto base_x = pos.world_x();
+    const auto base_z = pos.world_z();
+    for (std::size_t sy = 0; sy < kSectionCount; ++sy) {
+        const auto* section = stored->chunk.section(sy);
+        if (section == nullptr || section->empty()) {
+            continue;
+        }
+        const auto& states = section->states;
+        for (std::size_t index = 0; index < states.size(); ++index) {
+            const auto state = states[index];
+            if (state == kStateAir) {
+                continue;
+            }
+            fn(base_x + static_cast<std::int32_t>(index & 15U),
+               static_cast<std::int32_t>(sy * 16U + (index >> 8U)),
+               base_z + static_cast<std::int32_t>((index >> 4U) & 15U), state);
+        }
+    }
+}
 
 }

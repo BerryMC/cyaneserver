@@ -321,39 +321,63 @@ inline void append_quoted(std::string& output, std::string_view value) {
     return number;
 }
 
-[[nodiscard]] inline bool bound_test(const JsonValue* bound, float value) noexcept {
-    if (bound == nullptr || bound->is_null()) return true;
-    const JsonValue* minimum = nullptr;
-    const JsonValue* maximum = nullptr;
-    if (bound->is_number()) {
-        minimum = bound;
-        maximum = bound;
-    } else if (bound->is_object()) {
-        for (const auto& [key, unused] : bound->as_object()) {
-            (void)unused;
-            if (key != "min" && key != "max") return false;
-        }
-        minimum = bound->find("min");
-        maximum = bound->find("max");
-    } else {
-        return false;
-    }
-    const auto number = [](const JsonValue* entry) -> std::optional<float> {
-        if (entry == nullptr) return std::nullopt;
-        if (!entry->is_number()) return std::nullopt;
+struct BoundRange {
+    bool has_min{};
+    bool has_max{};
+    float min{};
+    float max{};
+};
+
+[[nodiscard]] inline std::optional<BoundRange> parse_bound_range(const JsonValue* bound) noexcept {
+    if (bound == nullptr || bound->is_null()) return BoundRange{};
+    const auto read_number = [](const JsonValue* entry) -> std::optional<float> {
+        if (entry == nullptr || !entry->is_number()) return std::nullopt;
         const double number_value = entry->as_number();
         if (!std::isfinite(number_value)) return std::nullopt;
         return static_cast<float>(number_value);
     };
-    if (minimum != nullptr) {
-        const auto min_value = number(minimum);
-        if (!min_value || *min_value > value) return false;
+    if (bound->is_number()) {
+        const auto value = read_number(bound);
+        if (!value) return std::nullopt;
+        return BoundRange{true, true, *value, *value};
     }
-    if (maximum != nullptr) {
-        const auto max_value = number(maximum);
-        if (!max_value || *max_value < value) return false;
+    if (!bound->is_object()) return std::nullopt;
+    for (const auto& [key, unused] : bound->as_object()) {
+        (void)unused;
+        if (key != "min" && key != "max") return std::nullopt;
     }
+    BoundRange range;
+    if (const auto* minimum = bound->find("min"); minimum != nullptr) {
+        const auto value = read_number(minimum);
+        if (!value) return std::nullopt;
+        range.has_min = true;
+        range.min = *value;
+    }
+    if (const auto* maximum = bound->find("max"); maximum != nullptr) {
+        const auto value = read_number(maximum);
+        if (!value) return std::nullopt;
+        range.has_max = true;
+        range.max = *value;
+    }
+    return range;
+}
+
+[[nodiscard]] inline bool range_test(const BoundRange& range, float value) noexcept {
+    if (range.has_min && range.min > value) return false;
+    if (range.has_max && range.max < value) return false;
     return true;
+}
+
+// MinMaxBounds.testSquare：距离比较把上下界各自平方后与平方距离比较
+[[nodiscard]] inline bool square_range_test(const BoundRange& range, double value) noexcept {
+    if (range.has_min && static_cast<double>(range.min * range.min) > value) return false;
+    if (range.has_max && static_cast<double>(range.max * range.max) < value) return false;
+    return true;
+}
+
+[[nodiscard]] inline bool bound_test(const JsonValue* bound, float value) noexcept {
+    const auto range = parse_bound_range(bound);
+    return range.has_value() && range_test(*range, value);
 }
 
 [[nodiscard]] inline std::optional<std::int32_t> item_id(std::string_view name) noexcept {
@@ -414,9 +438,60 @@ inline void append_quoted(std::string& output, std::string_view value) {
     return true;
 }
 
+struct BlockProperty {
+    std::string_view name;
+    std::string_view value;
+};
+
+struct EffectContext {
+    std::string_view id{};
+    std::int32_t amplifier{};
+    std::int32_t duration{};
+    bool ambient{};
+    bool visible{true};
+};
+
+struct LocationContext {
+    double x{};
+    double y{};
+    double z{};
+    bool has_position{};
+    std::int32_t dimension{};
+    bool has_dimension{};
+    std::string_view biome{};
+    std::span<const std::string_view> features{};
+};
+
+struct EntityContext {
+    std::string_view type{};
+    LocationContext location{};
+    std::span<const EffectContext> effects{};
+    bool has_effects{};
+};
+
+struct DamageSourceContext {
+    std::optional<bool> is_projectile{};
+    std::optional<bool> is_explosion{};
+    std::optional<bool> bypasses_armor{};
+    std::optional<bool> bypasses_invulnerability{};
+    std::optional<bool> bypasses_magic{};
+    std::optional<bool> is_fire{};
+    std::optional<bool> is_magic{};
+    std::optional<EntityContext> direct_entity{};
+    std::optional<EntityContext> source_entity{};
+};
+
+struct DamageContext {
+    DamageSourceContext type{};
+    std::optional<float> dealt{};
+    std::optional<float> taken{};
+    std::optional<bool> blocked{};
+    std::optional<EntityContext> source_entity{};
+};
+
 struct EventContext {
     std::span<const ItemStack> inventory{};
-    std::string_view recipe;
+    std::string_view recipe{};
     std::int32_t from_dimension{};
     std::int32_t to_dimension{};
     std::int32_t dimension{};
@@ -425,7 +500,333 @@ struct EventContext {
     double y{};
     double z{};
     const ItemStack* placed_item{};
+    // 玩家当前位置是否已知（location / slept_in_bed / levitation / nether_travel 要求）
+    bool has_position{};
+    std::span<const BlockProperty> block_properties{};
+    std::string_view biome{};
+    std::span<const std::string_view> features{};
+    // 物品类触发器：消耗/使用/附魔/耐久变化前的物品堆
+    const ItemStack* item{};
+    // item_durability_changed：变化后的 itemDamage（ItemStack.attemptDamageItem 实扣后的新值）
+    std::optional<std::int32_t> new_item_damage{};
+    // enchanted_item：附魔花费的等级数（ContainerEnchantment 的 i）；item 为附魔后的物品堆
+    std::optional<std::int32_t> enchant_levels{};
+    // brewed_potion：酿造完成的药水类型（canonical resource location）
+    std::string_view potion{};
+    // construct_beacon：信标等级
+    std::optional<std::int32_t> beacon_level{};
+    // levitation 起点 / nether_travel 进入下界时的位置（含 biome/features/dimension 上下文）/
+    // used_ender_eye 目标位置；三个触发器都要求 has_position 为真
+    std::optional<LocationContext> origin{};
+    // levitation：已悬浮 tick 数
+    std::optional<std::int32_t> duration{};
+    // 实体类触发器：player_killed_entity=被击杀者；entity_killed_player=击杀者；
+    // summoned_entity/tame_animal=对应实体；player_hurt_entity=被伤害实体
+    std::optional<EntityContext> entity{};
+    // bred_animals：两只亲本与幼崽
+    std::optional<EntityContext> parent{};
+    std::optional<EntityContext> partner{};
+    std::optional<EntityContext> child{};
+    // cured_zombie_villager：僵尸村民与治愈后的村民
+    std::optional<EntityContext> zombie{};
+    std::optional<EntityContext> villager{};
+    // player_killed_entity / entity_killed_player：击杀伤害来源
+    std::optional<DamageSourceContext> killing_blow{};
+    // player_hurt_entity / entity_hurt_player：伤害事件
+    std::optional<DamageContext> damage{};
+    // effects_changed：玩家当前药水效果（EntityPlayer.activePotionsMap）
+    std::span<const EffectContext> effects{};
+    bool has_effects{};
 };
+
+[[nodiscard]] inline bool canonical_equal(std::string_view left, std::string_view right) {
+    const auto canonical_left = resource_location(left);
+    const auto canonical_right = resource_location(right);
+    return canonical_left.has_value() && canonical_right.has_value() &&
+           *canonical_left == *canonical_right;
+}
+
+// Potion.REGISTRY / PotionType.REGISTRY 的校验：未知效果/药水在条件解析期即非法
+[[nodiscard]] inline bool known_effect_id(std::string_view id) {
+    const auto canonical = resource_location(id);
+    return canonical.has_value() && canonical->starts_with("minecraft:") &&
+           item::potion::mob_effect_by_name(std::string_view{*canonical}.substr(10)) != nullptr;
+}
+
+[[nodiscard]] inline bool known_potion_id(std::string_view id) {
+    const auto canonical = resource_location(id);
+    return canonical.has_value() && canonical->starts_with("minecraft:") &&
+           item::potion::find_potion_type(std::string_view{*canonical}.substr(10)) != nullptr;
+}
+
+[[nodiscard]] inline LocationContext event_location(const EventContext& event) noexcept {
+    return LocationContext{.x = event.x,
+                           .y = event.y,
+                           .z = event.z,
+                           .has_position = true,
+                           .dimension = event.dimension,
+                           .has_dimension = true,
+                           .biome = event.biome,
+                           .features = event.features};
+}
+
+// LocationPredicate.test：先 position，再 dimension，再 biome，最后 feature
+[[nodiscard]] inline bool location_predicate_matches(const JsonValue& predicate,
+                                                     const LocationContext& location) {
+    if (predicate.is_null()) return true;
+    if (!predicate.is_object()) return false;
+    for (const auto& [key, unused] : predicate.as_object()) {
+        (void)unused;
+        if (key != "position" && key != "dimension" && key != "biome" && key != "feature") {
+            return false;
+        }
+    }
+    if (const auto* position = predicate.find("position"); position != nullptr) {
+        if (!position->is_object()) return false;
+        for (const auto& [key, unused] : position->as_object()) {
+            (void)unused;
+            if (key != "x" && key != "y" && key != "z") return false;
+        }
+        if (!location.has_position) return false;
+        if (!bound_test(position->find("x"), static_cast<float>(location.x)) ||
+            !bound_test(position->find("y"), static_cast<float>(location.y)) ||
+            !bound_test(position->find("z"), static_cast<float>(location.z))) {
+            return false;
+        }
+    }
+    if (const auto* dimension = predicate.find("dimension"); dimension != nullptr) {
+        if (!dimension->is_string() || !location.has_dimension) return false;
+        const auto actual = dimension_name(location.dimension);
+        if (actual.empty() || actual != dimension->as_string()) return false;
+    }
+    if (const auto* biome = predicate.find("biome"); biome != nullptr) {
+        if (!biome->is_string() || !canonical_equal(location.biome, biome->as_string())) return false;
+    }
+    if (const auto* feature = predicate.find("feature"); feature != nullptr) {
+        if (!feature->is_string()) return false;
+        const auto name = feature->as_string();
+        if (std::ranges::none_of(
+                location.features, [name](std::string_view value) { return value == name; })) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// DistancePredicate.test：x/y/z 用绝对值；horizontal/absolute 走 MinMaxBounds.testSquare
+[[nodiscard]] inline bool distance_predicate_matches(const JsonValue& predicate, double x1,
+                                                     double y1, double z1, double x2,
+                                                     double y2, double z2) {
+    if (predicate.is_null()) return true;
+    if (!predicate.is_object()) return false;
+    for (const auto& [key, unused] : predicate.as_object()) {
+        (void)unused;
+        if (key != "x" && key != "y" && key != "z" && key != "horizontal" &&
+            key != "absolute") {
+            return false;
+        }
+    }
+    const auto x_range = parse_bound_range(predicate.find("x"));
+    const auto y_range = parse_bound_range(predicate.find("y"));
+    const auto z_range = parse_bound_range(predicate.find("z"));
+    const auto horizontal_range = parse_bound_range(predicate.find("horizontal"));
+    const auto absolute_range = parse_bound_range(predicate.find("absolute"));
+    if (!x_range || !y_range || !z_range || !horizontal_range || !absolute_range) return false;
+    const float dx = static_cast<float>(x1 - x2);
+    const float dy = static_cast<float>(y1 - y2);
+    const float dz = static_cast<float>(z1 - z2);
+    if (!range_test(*x_range, std::abs(dx)) || !range_test(*y_range, std::abs(dy)) ||
+        !range_test(*z_range, std::abs(dz))) {
+        return false;
+    }
+    if (!square_range_test(*horizontal_range, static_cast<double>(dx * dx + dz * dz))) return false;
+    return square_range_test(*absolute_range, static_cast<double>(dx * dx + dy * dy + dz * dz));
+}
+
+[[nodiscard]] inline bool block_state_matches(const JsonValue& state,
+                                              std::span<const BlockProperty> properties) {
+    if (!state.is_object()) return false;
+    for (const auto& [name, value] : state.as_object()) {
+        if (name.empty() || !value.is_string()) return false;
+        const auto expected = value.as_string();
+        if (std::ranges::none_of(properties, [&](const BlockProperty& property) {
+                return property.name == name && property.value == expected;
+            })) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// MobEffectsPredicate.test：effects 映射的每一项都必须存在且满足 InstancePredicate
+[[nodiscard]] inline bool mob_effects_predicate_matches(const JsonValue& predicate,
+                                                        std::span<const EffectContext> effects,
+                                                        bool has_effects) {
+    if (predicate.is_null()) return true;
+    if (!predicate.is_object()) return false;
+    if (!has_effects) return false;
+    for (const auto& [key, value] : predicate.as_object()) {
+        const auto expected_id = resource_location(key);
+        if (!expected_id || !known_effect_id(*expected_id) || !value.is_object()) return false;
+        for (const auto& [field, unused] : value.as_object()) {
+            (void)unused;
+            if (field != "amplifier" && field != "duration" && field != "ambient" &&
+                field != "visible") {
+                return false;
+            }
+        }
+        const auto matched = std::ranges::find_if(effects, [&](const EffectContext& effect) {
+            return canonical_equal(effect.id, *expected_id);
+        });
+        if (matched == effects.end()) return false;
+        if (!bound_test(value.find("amplifier"), static_cast<float>(matched->amplifier)) ||
+            !bound_test(value.find("duration"), static_cast<float>(matched->duration))) {
+            return false;
+        }
+        if (const auto* ambient = value.find("ambient");
+            ambient != nullptr && (!ambient->is_bool() || ambient->as_bool() != matched->ambient)) {
+            return false;
+        }
+        if (const auto* visible = value.find("visible");
+            visible != nullptr && (!visible->is_bool() || visible->as_bool() != matched->visible)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// EntityPredicate.test：type → distance → location → effects → nbt（nbt 未支持，fail closed）
+[[nodiscard]] inline bool entity_predicate_matches(const JsonValue* predicate,
+                                                   const std::optional<EntityContext>& entity,
+                                                   double player_x, double player_y,
+                                                   double player_z) {
+    if (predicate == nullptr || predicate->is_null()) return true;
+    if (!predicate->is_object()) return false;
+    for (const auto& [key, unused] : predicate->as_object()) {
+        (void)unused;
+        if (key != "type" && key != "distance" && key != "location" && key != "effects" &&
+            key != "nbt") {
+            return false;
+        }
+    }
+    if (!entity.has_value()) return false;
+    if (const auto* type = predicate->find("type"); type != nullptr) {
+        if (!type->is_string() || !canonical_equal(entity->type, type->as_string())) return false;
+    }
+    if (const auto* distance = predicate->find("distance");
+        distance != nullptr && !distance->is_null()) {
+        if (!entity->location.has_position) return false;
+        if (!distance_predicate_matches(*distance, player_x, player_y, player_z,
+                                        entity->location.x, entity->location.y,
+                                        entity->location.z)) {
+            return false;
+        }
+    }
+    if (const auto* location = predicate->find("location");
+        location != nullptr && !location->is_null()) {
+        if (!location_predicate_matches(*location, entity->location)) return false;
+    }
+    if (const auto* effects = predicate->find("effects");
+        effects != nullptr && !effects->is_null()) {
+        if (!mob_effects_predicate_matches(*effects, entity->effects, entity->has_effects)) {
+            return false;
+        }
+    }
+    if (const auto* nbt = predicate->find("nbt"); nbt != nullptr && !nbt->is_null()) return false;
+    return true;
+}
+
+// DamageSourcePredicate.test：7 个来源标志 + direct_entity / source_entity
+[[nodiscard]] inline bool damage_source_predicate_matches(const JsonValue& predicate,
+                                                          const DamageSourceContext& source,
+                                                          double player_x, double player_y,
+                                                          double player_z) {
+    if (predicate.is_null()) return true;
+    if (!predicate.is_object()) return false;
+    for (const auto& [key, unused] : predicate.as_object()) {
+        (void)unused;
+        if (key != "is_projectile" && key != "is_explosion" && key != "bypasses_armor" &&
+            key != "bypasses_invulnerability" && key != "bypasses_magic" && key != "is_fire" &&
+            key != "is_magic" && key != "direct_entity" && key != "source_entity") {
+            return false;
+        }
+    }
+    const auto flag_matches = [&](std::string_view key, const std::optional<bool>& actual) {
+        const auto* value = predicate.find(key);
+        if (value == nullptr) return true;
+        return value->is_bool() && actual.has_value() && *actual == value->as_bool();
+    };
+    if (!flag_matches("is_projectile", source.is_projectile) ||
+        !flag_matches("is_explosion", source.is_explosion) ||
+        !flag_matches("bypasses_armor", source.bypasses_armor) ||
+        !flag_matches("bypasses_invulnerability", source.bypasses_invulnerability) ||
+        !flag_matches("bypasses_magic", source.bypasses_magic) ||
+        !flag_matches("is_fire", source.is_fire) ||
+        !flag_matches("is_magic", source.is_magic)) {
+        return false;
+    }
+    if (const auto* direct = predicate.find("direct_entity"); direct != nullptr) {
+        if (!entity_predicate_matches(direct, source.direct_entity, player_x, player_y,
+                                      player_z)) {
+            return false;
+        }
+    }
+    if (const auto* true_source = predicate.find("source_entity"); true_source != nullptr) {
+        if (!entity_predicate_matches(true_source, source.source_entity, player_x, player_y,
+                                      player_z)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// DamagePredicate.test：dealt / taken / source_entity / blocked / type
+[[nodiscard]] inline bool damage_predicate_matches(const JsonValue& predicate,
+                                                   const std::optional<DamageContext>& damage,
+                                                   double player_x, double player_y,
+                                                   double player_z) {
+    if (predicate.is_null()) return true;
+    if (!predicate.is_object()) return false;
+    for (const auto& [key, unused] : predicate.as_object()) {
+        (void)unused;
+        if (key != "dealt" && key != "taken" && key != "source_entity" && key != "blocked" &&
+            key != "type") {
+            return false;
+        }
+    }
+    if (!damage.has_value()) return false;
+    if (const auto* dealt = predicate.find("dealt"); dealt != nullptr && !dealt->is_null()) {
+        if (!damage->dealt.has_value() || !bound_test(dealt, *damage->dealt)) return false;
+    }
+    if (const auto* taken = predicate.find("taken"); taken != nullptr && !taken->is_null()) {
+        if (!damage->taken.has_value() || !bound_test(taken, *damage->taken)) return false;
+    }
+    if (const auto* blocked = predicate.find("blocked"); blocked != nullptr) {
+        if (!blocked->is_bool() || !damage->blocked.has_value() ||
+            *damage->blocked != blocked->as_bool()) {
+            return false;
+        }
+    }
+    if (const auto* source_entity = predicate.find("source_entity"); source_entity != nullptr) {
+        if (!entity_predicate_matches(source_entity, damage->source_entity, player_x, player_y,
+                                      player_z)) {
+            return false;
+        }
+    }
+    if (const auto* type = predicate.find("type"); type != nullptr && !type->is_null()) {
+        if (!damage_source_predicate_matches(*type, damage->type, player_x, player_y, player_z)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool item_condition_matches(const JsonValue* predicate,
+                                                 const ItemStack* item) {
+    if (item == nullptr || item->empty()) return false;
+    if (predicate == nullptr || predicate->is_null()) return true;
+    return item_predicate_matches(*predicate, *item);
+}
 
 [[nodiscard]] inline bool trigger_matches(const CriterionDefinition& criterion, const EventContext& event) {
     const JsonValue& conditions = criterion.conditions;
@@ -480,9 +881,7 @@ struct EventContext {
         }
         const auto* recipe = conditions.find("recipe");
         if (recipe == nullptr || !recipe->is_string()) return false;
-        const auto expected = detail::resource_location(recipe->as_string());
-        const auto actual = detail::resource_location(event.recipe);
-        return expected.has_value() && actual.has_value() && *expected == *actual;
+        return canonical_equal(event.recipe, recipe->as_string());
     }
     if (criterion.trigger == "minecraft:placed_block") {
         if (event.block < 0) return false;
@@ -492,46 +891,25 @@ struct EventContext {
         }
         const auto* block = conditions.find("block");
         if (block != nullptr) {
-            if (!block->is_string() || event.block < 0) return false;
+            if (!block->is_string()) return false;
             const auto expected = block_id(block->as_string());
             if (!expected || *expected != event.block) return false;
         }
         if (const auto* state = conditions.find("state"); state != nullptr) {
-            if (block == nullptr || !state->is_object() || !state->as_object().empty()) return false;
+            if (block == nullptr || !block_state_matches(*state, event.block_properties)) return false;
         }
-        if (const auto* location = conditions.get_object("location"); location != nullptr) {
-            for (const auto& [key, unused] : location->as_object()) {
-                (void)unused;
-                if (key != "dimension" && key != "position") return false;
-            }
-            if (const auto* dimension = location->find("dimension"); dimension != nullptr) {
-                const auto actual_dimension = dimension_name(event.dimension);
-                if (actual_dimension.empty() || !dimension->is_string() ||
-                    dimension->as_string() != actual_dimension) return false;
-            }
-            const auto* position = location->get_object("position");
-            if (location->find("position") != nullptr && position == nullptr) return false;
-            if (position != nullptr) {
-                for (const auto& [key, unused] : position->as_object()) {
-                    (void)unused;
-                    if (key != "x" && key != "y" && key != "z") return false;
-                }
-            }
-            if (position != nullptr &&
-                (!bound_test(position->find("x"), static_cast<float>(event.x)) ||
-                 !bound_test(position->find("y"), static_cast<float>(event.y)) ||
-                 !bound_test(position->find("z"), static_cast<float>(event.z)))) {
-                return false;
-            }
-            if (location->find("dimension") != nullptr && !location->find("dimension")->is_string()) return false;
-        }
-        if (const auto* location_value = conditions.find("location"); location_value != nullptr &&
-            !location_value->is_null() && conditions.get_object("location") == nullptr) {
-            return false;
+        if (const auto* location = conditions.find("location");
+            location != nullptr && !location->is_null()) {
+            if (!location_predicate_matches(*location, event_location(event))) return false;
         }
         const auto* predicate = conditions.find("item");
-        return predicate == nullptr || (event.placed_item != nullptr &&
-                                         item_predicate_matches(*predicate, *event.placed_item));
+        if (predicate != nullptr) {
+            if (event.placed_item == nullptr || event.placed_item->empty() ||
+                !item_predicate_matches(*predicate, *event.placed_item)) {
+                return false;
+            }
+        }
+        return true;
     }
     if (criterion.trigger == "minecraft:changed_dimension") {
         for (const auto& [key, unused] : conditions.as_object()) {
@@ -543,10 +921,283 @@ struct EventContext {
         const auto from_name = dimension_name(event.from_dimension);
         const auto to_name = dimension_name(event.to_dimension);
         if (from_name.empty() || to_name.empty()) return false;
-        if ((from != nullptr && (from_name.empty() || !from->is_string() || from->as_string() != from_name)) ||
-            (to != nullptr && (to_name.empty() || !to->is_string() || to->as_string() != to_name))) return false;
+        if ((from != nullptr && (!from->is_string() || from->as_string() != from_name)) ||
+            (to != nullptr && (!to->is_string() || to->as_string() != to_name))) {
+            return false;
+        }
         return true;
     }
+    if (criterion.trigger == "minecraft:enter_block") {
+        if (event.block < 0) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "block" && key != "state") return false;
+        }
+        const auto* block = conditions.find("block");
+        if (block != nullptr) {
+            if (!block->is_string()) return false;
+            const auto expected = block_id(block->as_string());
+            if (!expected || *expected != event.block) return false;
+        }
+        if (const auto* state = conditions.find("state"); state != nullptr) {
+            if (block == nullptr || !block_state_matches(*state, event.block_properties)) return false;
+        }
+        return true;
+    }
+    if (criterion.trigger == "minecraft:consume_item" ||
+        criterion.trigger == "minecraft:used_totem") {
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "item") return false;
+        }
+        return item_condition_matches(conditions.find("item"), event.item);
+    }
+    if (criterion.trigger == "minecraft:item_durability_changed") {
+        if (event.item == nullptr || event.item->empty() || !event.new_item_damage.has_value()) {
+            return false;
+        }
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "item" && key != "durability" && key != "delta") return false;
+        }
+        if (const auto* item_predicate = conditions.find("item");
+            item_predicate != nullptr && !item_predicate_matches(*item_predicate, *event.item)) {
+            return false;
+        }
+        if (const auto* durability = conditions.find("durability");
+            durability != nullptr && !durability->is_null()) {
+            const int max = item::max_damage(event.item->id);
+            if (max <= 0 ||
+                !bound_test(durability, static_cast<float>(max - *event.new_item_damage))) {
+                return false;
+            }
+        }
+        if (const auto* delta = conditions.find("delta"); delta != nullptr && !delta->is_null()) {
+            if (!bound_test(delta, static_cast<float>(event.item->damage - *event.new_item_damage))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (criterion.trigger == "minecraft:enchanted_item") {
+        if (event.item == nullptr || event.item->empty() || !event.enchant_levels.has_value()) {
+            return false;
+        }
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "item" && key != "levels") return false;
+        }
+        if (const auto* item_predicate = conditions.find("item");
+            item_predicate != nullptr && !item_predicate_matches(*item_predicate, *event.item)) {
+            return false;
+        }
+        if (const auto* levels = conditions.find("levels");
+            levels != nullptr && !levels->is_null() &&
+            !bound_test(levels, static_cast<float>(*event.enchant_levels))) {
+            return false;
+        }
+        return true;
+    }
+    if (criterion.trigger == "minecraft:brewed_potion") {
+        if (!known_potion_id(event.potion)) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "potion") return false;
+        }
+        const auto* potion = conditions.find("potion");
+        return potion == nullptr ||
+               (potion->is_string() && known_potion_id(potion->as_string()) &&
+                canonical_equal(event.potion, potion->as_string()));
+    }
+    if (criterion.trigger == "minecraft:construct_beacon") {
+        if (!event.beacon_level.has_value()) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "level") return false;
+        }
+        const auto* level = conditions.find("level");
+        return level == nullptr || level->is_null() ||
+               bound_test(level, static_cast<float>(*event.beacon_level));
+    }
+    if (criterion.trigger == "minecraft:villager_trade") {
+        if (event.item == nullptr || event.item->empty() || !event.villager.has_value()) {
+            return false;
+        }
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "villager" && key != "item") return false;
+        }
+        if (const auto* villager = conditions.find("villager");
+            villager != nullptr &&
+            !entity_predicate_matches(villager, event.villager, event.x, event.y, event.z)) {
+            return false;
+        }
+        const auto* item_predicate = conditions.find("item");
+        return item_predicate == nullptr || item_predicate_matches(*item_predicate, *event.item);
+    }
+    if (criterion.trigger == "minecraft:cured_zombie_villager") {
+        if (!event.zombie.has_value() || !event.villager.has_value()) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "zombie" && key != "villager") return false;
+        }
+        if (const auto* zombie = conditions.find("zombie");
+            zombie != nullptr &&
+            !entity_predicate_matches(zombie, event.zombie, event.x, event.y, event.z)) {
+            return false;
+        }
+        const auto* villager = conditions.find("villager");
+        return villager == nullptr ||
+               entity_predicate_matches(villager, event.villager, event.x, event.y, event.z);
+    }
+    if (criterion.trigger == "minecraft:bred_animals") {
+        if (!event.parent.has_value() || !event.partner.has_value() || !event.child.has_value()) {
+            return false;
+        }
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "parent" && key != "partner" && key != "child") return false;
+        }
+        const auto* parent = conditions.find("parent");
+        const auto* partner = conditions.find("partner");
+        if (!entity_predicate_matches(conditions.find("child"), event.child, event.x, event.y,
+                                      event.z)) {
+            return false;
+        }
+        const bool ordered =
+            entity_predicate_matches(parent, event.parent, event.x, event.y, event.z) &&
+            entity_predicate_matches(partner, event.partner, event.x, event.y, event.z);
+        const bool swapped =
+            entity_predicate_matches(parent, event.partner, event.x, event.y, event.z) &&
+            entity_predicate_matches(partner, event.parent, event.x, event.y, event.z);
+        return ordered || swapped;
+    }
+    if (criterion.trigger == "minecraft:summoned_entity" ||
+        criterion.trigger == "minecraft:tame_animal") {
+        if (!event.entity.has_value()) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "entity") return false;
+        }
+        return entity_predicate_matches(conditions.find("entity"), event.entity, event.x, event.y,
+                                        event.z);
+    }
+    if (criterion.trigger == "minecraft:player_killed_entity" ||
+        criterion.trigger == "minecraft:entity_killed_player") {
+        if (!event.entity.has_value() || !event.killing_blow.has_value()) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "entity" && key != "killing_blow") return false;
+        }
+        if (!entity_predicate_matches(conditions.find("entity"), event.entity, event.x, event.y,
+                                      event.z)) {
+            return false;
+        }
+        const auto* killing_blow = conditions.find("killing_blow");
+        return killing_blow == nullptr || killing_blow->is_null() ||
+               damage_source_predicate_matches(*killing_blow, *event.killing_blow, event.x,
+                                               event.y, event.z);
+    }
+    if (criterion.trigger == "minecraft:player_hurt_entity") {
+        if (!event.entity.has_value() || !event.damage.has_value()) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "damage" && key != "entity") return false;
+        }
+        if (const auto* entity = conditions.find("entity");
+            entity != nullptr &&
+            !entity_predicate_matches(entity, event.entity, event.x, event.y, event.z)) {
+            return false;
+        }
+        const auto* damage = conditions.find("damage");
+        return damage == nullptr ||
+               damage_predicate_matches(*damage, event.damage, event.x, event.y, event.z);
+    }
+    if (criterion.trigger == "minecraft:entity_hurt_player") {
+        if (!event.damage.has_value()) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "damage") return false;
+        }
+        const auto* damage = conditions.find("damage");
+        return damage == nullptr ||
+               damage_predicate_matches(*damage, event.damage, event.x, event.y, event.z);
+    }
+    if (criterion.trigger == "minecraft:effects_changed") {
+        if (!event.has_effects) return false;
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "effects") return false;
+        }
+        const auto* effects = conditions.find("effects");
+        return effects == nullptr ||
+               mob_effects_predicate_matches(*effects, event.effects, event.has_effects);
+    }
+    if (criterion.trigger == "minecraft:levitation") {
+        if (!event.has_position || !event.origin.has_value() || !event.origin->has_position ||
+            !event.duration.has_value()) {
+            return false;
+        }
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "distance" && key != "duration") return false;
+        }
+        if (const auto* distance = conditions.find("distance");
+            distance != nullptr && !distance->is_null() &&
+            !distance_predicate_matches(*distance, event.origin->x, event.origin->y,
+                                        event.origin->z, event.x, event.y, event.z)) {
+            return false;
+        }
+        const auto* duration = conditions.find("duration");
+        return duration == nullptr || duration->is_null() ||
+               bound_test(duration, static_cast<float>(*event.duration));
+    }
+    if (criterion.trigger == "minecraft:nether_travel") {
+        if (!event.has_position || !event.origin.has_value() || !event.origin->has_position) {
+            return false;
+        }
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "entered" && key != "exited" && key != "distance") return false;
+        }
+        if (const auto* entered = conditions.find("entered");
+            entered != nullptr && !entered->is_null() &&
+            !location_predicate_matches(*entered, *event.origin)) {
+            return false;
+        }
+        if (const auto* exited = conditions.find("exited");
+            exited != nullptr && !exited->is_null() &&
+            !location_predicate_matches(*exited, event_location(event))) {
+            return false;
+        }
+        const auto* distance = conditions.find("distance");
+        return distance == nullptr || distance->is_null() ||
+               distance_predicate_matches(*distance, event.origin->x, event.origin->y,
+                                          event.origin->z, event.x, event.y, event.z);
+    }
+    if (criterion.trigger == "minecraft:location" ||
+        criterion.trigger == "minecraft:slept_in_bed") {
+        if (!event.has_position) return false;
+        return location_predicate_matches(conditions, event_location(event));
+    }
+    if (criterion.trigger == "minecraft:used_ender_eye") {
+        if (!event.has_position || !event.origin.has_value() || !event.origin->has_position) {
+            return false;
+        }
+        for (const auto& [key, unused] : conditions.as_object()) {
+            (void)unused;
+            if (key != "distance") return false;
+        }
+        const auto* distance = conditions.find("distance");
+        if (distance == nullptr || distance->is_null()) return true;
+        const auto range = parse_bound_range(distance);
+        if (!range) return false;
+        const double dx = event.x - event.origin->x;
+        const double dz = event.z - event.origin->z;
+        return square_range_test(*range, dx * dx + dz * dz);
+    }
+    if (criterion.trigger == "minecraft:tick") return conditions.as_object().empty();
+    if (criterion.trigger == "minecraft:impossible") return false;
     return false;
 }
 

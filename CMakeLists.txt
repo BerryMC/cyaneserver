@@ -140,6 +140,8 @@ add_library(cyane_net
   src/net/connection_persistence.cpp
   src/net/connection_experience.cpp
   src/net/connection_recipe_book.cpp
+  src/net/recipe_placement.cpp
+  src/net/connection_recipe_place.cpp
   src/net/connection_advancement.cpp
   src/net/connection_commands.cpp
   src/net/mob_manager.cpp
@@ -210,6 +212,7 @@ if(CYANE_BUILD_TESTS)
     tests/test_status_ping.cpp
     tests/test_item.cpp
     tests/test_crafting.cpp
+    tests/test_recipe_placement.cpp
     tests/test_furnace.cpp
     tests/test_nbt.cpp
     tests/test_anvil.cpp

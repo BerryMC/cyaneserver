@@ -331,6 +331,7 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     server->crafting_tables_ = std::make_unique<world::CraftingTableStore>();
     context.crafting_tables = server->crafting_tables_.get();
     server->mobs_ = std::make_unique<net::MobManager>();
+    server->mobs_->set_dimension(0);
     context.mobs = server->mobs_.get();
     server->xp_orb_manager_ = std::make_unique<net::XPOrbManager>();
     context.xp_orbs = server->xp_orb_manager_.get();
@@ -382,6 +383,7 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     server->nether_furnaces_ = std::make_unique<net::FurnaceStore>();
     server->nether_item_drops_ = std::make_unique<net::ItemDropManager>();
     server->nether_mobs_ = std::make_unique<net::MobManager>();
+    server->nether_mobs_->set_dimension(1);
     server->nether_crafting_tables_ = std::make_unique<world::CraftingTableStore>();
 
     server->end_world_ = std::make_unique<world::World>();
@@ -395,6 +397,7 @@ Result<std::unique_ptr<Server>> Server::create(ServerConfig config) {
     server->end_furnaces_ = std::make_unique<net::FurnaceStore>();
     server->end_item_drops_ = std::make_unique<net::ItemDropManager>();
     server->end_mobs_ = std::make_unique<net::MobManager>();
+    server->end_mobs_->set_dimension(2);
     server->end_xp_orb_manager_ = std::make_unique<net::XPOrbManager>();
     server->end_crafting_tables_ = std::make_unique<world::CraftingTableStore>();
     context.tick_stats = &server->stats_;
@@ -764,11 +767,96 @@ void Server::tick() {
     // 红石运行期：邻居更新 + 原版延迟 tick；已写回 World，此处只广播实际变更
     {
         const std::int32_t radius = std::clamp(config_.view_distance, 2, 8);
+        // 每 tick 取一次玩家快照供三维度共用；其余实体只在存在压力板时采集。
+        const auto players =
+            hub_ != nullptr ? hub_->others(net::kNoExclude) : std::vector<net::PlayerSnapshot>{};
+        const bool daylight_cycle = world_info_.game_rules.get_bool("doDaylightCycle");
+        const float rain_strength = raining_strength_;
+        const float thunder_strength = thundering_strength_ * raining_strength_;
+        // WorldServer.tick：先按当前时间/天气算 skylightSubtracted，再推进世界时间；
+        // 阳光传感器在 worldTime 已推进的 tick 读到新的 celestialAngle。
+        const auto sky_subtracted =
+            world::skylight_subtracted(time_of_day_, rain_strength, thunder_strength);
+        const auto collect_samples = [&](std::size_t index, bool include_all) {
+            std::vector<world::RedstoneEntitySample> samples;
+            const auto dimension = dimension_slots[index].dimension;
+            for (const auto& player : players) {
+                if (player.dimension == dimension) {
+                    samples.push_back({player.x, player.y, player.z, 0.6F, 1.8F, true});
+                }
+            }
+            if (!include_all) {
+                return samples;
+            }
+            const auto append_mobs = [&](const net::MobManager* manager) {
+                if (manager == nullptr) {
+                    return;
+                }
+                for (const auto& mob : manager->snapshot()) {
+                    const auto species = world::mob_type(mob.type);
+                    samples.push_back({mob.pos.x, mob.pos.y, mob.pos.z,
+                                       species ? species->width : 0.6F,
+                                       species ? species->height : 1.8F, true});
+                }
+            };
+            const auto append_drops = [&](const net::ItemDropManager* manager) {
+                if (manager == nullptr) {
+                    return;
+                }
+                for (const auto& drop : manager->snapshot()) {
+                    samples.push_back({drop.x, drop.y, drop.z, 0.25F, 0.25F, false});
+                }
+            };
+            const auto append_xp_orbs = [&](const net::XPOrbManager* manager) {
+                if (manager == nullptr) {
+                    return;
+                }
+                for (const auto& orb : manager->snapshot()) {
+                    samples.push_back({orb.x, orb.y, orb.z, 0.25F, 0.25F, false});
+                }
+            };
+            if (index == 0) {
+                append_mobs(mobs_.get());
+                append_drops(item_drops_.get());
+                append_xp_orbs(xp_orb_manager_.get());
+                if (projectiles_ != nullptr) {
+                    for (const auto& arrow : projectiles_->snapshot()) {
+                        samples.push_back({arrow.x, arrow.y, arrow.z, 0.5F, 0.5F, false});
+                    }
+                    for (const auto& potion : projectiles_->potion_snapshot()) {
+                        samples.push_back({potion.x, potion.y, potion.z, 0.25F, 0.25F, false});
+                    }
+                }
+            } else if (index == 1) {
+                append_mobs(nether_mobs_.get());
+                append_drops(nether_item_drops_.get());
+            } else {
+                append_mobs(end_mobs_.get());
+                append_drops(end_item_drops_.get());
+                append_xp_orbs(end_xp_orb_manager_.get());
+                if (end_mobs_ != nullptr) {
+                    for (const auto& crystal : end_mobs_->crystals()) {
+                        if (!crystal.dead) {
+                            samples.push_back({crystal.x, crystal.y, crystal.z, 2.0F, 2.0F,
+                                               false});
+                        }
+                    }
+                }
+            }
+            return samples;
+        };
         for (std::size_t i = 0; i < dimension_slots.size(); ++i) {
             if (redstone_[i] == nullptr || dimension_slots[i].world == nullptr) {
                 continue;
             }
-            const auto redstone_changes = redstone_[i]->tick();
+            auto entities = collect_samples(i, redstone_[i]->has_pressure_plates());
+            world::RedstoneTickInput input;
+            input.entities = entities;
+            input.total_world_time = world_age_ + 1;
+            input.world_time = time_of_day_ + (daylight_cycle ? 1 : 0);
+            input.skylight_subtracted = sky_subtracted;
+            input.environment = true;
+            const auto redstone_changes = redstone_[i]->tick(input);
             if (hub_ == nullptr || redstone_changes.empty()) {
                 continue;
             }
@@ -803,6 +891,19 @@ void Server::tick() {
                                 dimension_slots[i].dimension, 0, proto::play_cb::kSoundEffect,
                                 sound_packet.data());
                         }
+                    }
+                    if (const auto press = world::pressure_plate_sound(change.old_state,
+                                                                       change.new_state);
+                        press) {
+                        ByteWriter sound_packet;
+                        net::writers::write_named_sound(
+                            sound_packet, press->sound_id, proto::sound_category::kBlocks,
+                            change.position.x, change.position.y, change.position.z,
+                            press->volume, press->pitch);
+                        hub_->broadcast_near_dimension(cpos->x, cpos->z, 1,
+                                                       dimension_slots[i].dimension, 0,
+                                                       proto::play_cb::kSoundEffect,
+                                                       sound_packet.data());
                     }
                 }
             }
@@ -944,7 +1045,8 @@ void Server::tick() {
         const auto day_phase = time_of_day_ >= 0 ? time_of_day_ % 24000 : 24000;
         const bool daytime = day_phase < 12000;
         mobs_->set_mob_spawning(world_info_.game_rules.get_bool("doMobSpawning"));
-        const auto mob_events = mobs_->tick(*world_, players, daytime);
+        const auto mob_events = mobs_->tick(*world_, players, daytime,
+                                            world_info_.game_rules.get_int("maxEntityCramming"));
         for (const auto& mob : mob_events.moved) {
             const auto old_cpos = world::ChunkPos::from_world(mob.old_x, mob.old_z);
             const auto new_cpos = world::ChunkPos::from_world(mob.x, mob.z);

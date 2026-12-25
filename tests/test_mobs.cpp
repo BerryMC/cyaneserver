@@ -72,6 +72,17 @@ CYANE_TEST(mob_species_table_matches_vanilla) {
     CYANE_CHECK(!world::mob_type_from_nbt("minecraft:enderman").has_value());
 }
 
+CYANE_TEST(mob_manager_counts_living_entities_in_aabb) {
+    net::MobManager mobs;
+    (void)mobs.spawn(90, 0.5, 10.0, 0.5, 0.0f);   // 猪 0.9x0.9
+    (void)mobs.spawn(91, 1.0, 10.0, 0.5, 0.0f);   // 羊 0.9x1.3，与猪 AABB 相交
+    (void)mobs.spawn(93, 8.0, 10.0, 8.0, 0.0f);   // 鸡 0.4x0.7，远处
+    CYANE_CHECK_EQ(mobs.count_living_in_aabb(0.0, 10.0, 0.0, 1.0, 11.0, 1.0), std::size_t{2});
+    CYANE_CHECK_EQ(mobs.count_living_in_aabb(7.5, 10.0, 7.5, 8.5, 11.0, 8.5), std::size_t{1});
+    CYANE_CHECK_EQ(mobs.count_living_in_aabb(20.0, 10.0, 20.0, 21.0, 11.0, 21.0),
+                   std::size_t{0});
+}
+
 // 刷怪蛋：item 383 的 damage 即实体类型 id；其他物品/未知类型不生成
 CYANE_TEST(spawn_egg_maps_damage_to_entity_type) {
     CYANE_CHECK_EQ(world::spawn_egg_type(383, 54).value_or(0), 54);   // 僵尸

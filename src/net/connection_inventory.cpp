@@ -462,10 +462,11 @@ void Connection::resync_open_window() {
         ByteWriter items;
         items.u8(kCraftingTableWindowId);
         items.i16(detail::kTableSlots + 36);
+        // ContainerWorkbench 槽位：0 = 结果，1..9 = 3×3 网格，10..45 = 主背包/热区
+        item::write_slot(items, table_result_);
         for (const auto& cell : table_grid_) {
             item::write_slot(items, cell);
         }
-        item::write_slot(items, table_result_);
         for (std::size_t idx = 9; idx < item::PlayerInventory::kSlotCount; ++idx) {
             item::write_slot(items, inventory_.slot(idx));
         }

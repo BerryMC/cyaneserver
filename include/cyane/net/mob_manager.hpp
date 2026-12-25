@@ -537,12 +537,19 @@ public:
     // 推进 AI 与物理一个 tick；daytime = 世界是否白天（日光燃烧用）
     [[nodiscard]] MobTickResult tick(world::World& world,
                                      std::span<const PlayerSnapshot> players,
-                                     bool daytime = false);
+                                     bool daytime = false,
+                                     std::int32_t max_entity_cramming = 0);
+    void set_dimension(std::int32_t dimension) noexcept { dimension_ = dimension; }
 
     [[nodiscard]] std::vector<Mob> snapshot() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return mobs_;
     }
+
+    // 统计与给定 AABB 相交的存活生物数量（maxEntityCramming 用，避免复制全部生物）
+    [[nodiscard]] std::size_t count_living_in_aabb(double min_x, double min_y, double min_z,
+                                                   double max_x, double max_y,
+                                                   double max_z) const;
 
     // 生成末影龙：实体 id 之后紧跟 8 个部件 id（客户端按 getParts() 顺序平移）
     std::uint32_t spawn_dragon(double x, double y, double z, float yaw);
@@ -800,6 +807,7 @@ private:
     void tick_fireballs_locked(world::World& world, MobTickResult& result);
 
     mutable std::mutex mutex_;
+    std::int32_t dimension_{0};
     std::vector<Mob> mobs_;
     // 末影龙（本世界至多一只；龙不走地面 AI/寻路，单独存状态）
     std::optional<world::dragon::Dragon> dragon_;

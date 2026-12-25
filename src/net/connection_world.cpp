@@ -166,7 +166,26 @@ bool Connection::handle_play_digging(ByteSpan payload) {
             const int amount = item::block_break_damage(held.id, hardness);
             if (amount > 0) {
                 static thread_local world::gen::JavaRandom dura_rand{std::random_device{}()};
-                if (item::damage_item(held, amount, dura_rand, creative)) {
+                bool broken = false;
+                if (!creative && item::attempt_damage(held, amount, dura_rand)) {
+                    // ItemStack.attemptDamageItem 在 setItemDamage 前触发 ITEM_DURABILITY_CHANGED；
+                    // 条件里的 durability/delta 以变化前后 damage 计算
+                    const item::ItemStack before = held;
+                    game::advancement::detail::EventContext event;
+                    event.item = &before;
+                    event.new_item_damage = static_cast<std::int32_t>(held.damage);
+                    trigger_advancements("minecraft:item_durability_changed", event);
+                    if (item::is_broken(held)) {
+                        broken = true;
+                        if (held.count <= 1) {
+                            held = item::ItemStack::air();
+                        } else {
+                            --held.count;
+                            held.damage = 0;
+                        }
+                    }
+                }
+                if (broken) {
                     // 损坏：播 item.break 音效
                     ByteWriter sound;
                     writers::write_named_sound(
@@ -603,10 +622,16 @@ bool Connection::handle_play_block_place(ByteSpan payload) {
 }
 
 bool Connection::eat_held_food() {
-    const item::ItemStack& held = inventory_.hotbar_item(selected_slot_);
+    const item::ItemStack held = inventory_.hotbar_item(selected_slot_);
     const auto heal = item::food_heal(held.id);
     if (!heal || health_ >= 20.0f || held.empty()) {
         return false;
+    }
+    // ItemFood.onItemUseFinish：先触发 CONSUME_ITEM，再 shrink(1)
+    {
+        game::advancement::detail::EventContext event;
+        event.item = &held;
+        trigger_advancements("minecraft:consume_item", event);
     }
     // 消耗 1 个（创造模式不消耗）
     consume_held_item();
@@ -861,6 +886,16 @@ bool cyane::net::Connection::switch_dimension(std::int32_t dim) {
 bool cyane::net::Connection::travel_through_portal(std::int16_t portal_id) {
     if (context_.world == nullptr) {
         return false;
+    }
+    // Entity.onInsideBlock：站在传送门方块内触发 ENTER_BLOCK（原版对碰撞方块逐 tick 触发）
+    {
+        game::advancement::detail::EventContext event;
+        event.dimension = dimension_;
+        event.block = portal_id;
+        event.x = std::floor(player_pos_.x);
+        event.y = std::floor(player_pos_.y);
+        event.z = std::floor(player_pos_.z);
+        trigger_advancements("minecraft:enter_block", event);
     }
     const bool to_end = portal_id == kEndPortalId;
     const std::int32_t target_dim = to_end ? 1 : (dimension_ == 0 ? -1 : 0);

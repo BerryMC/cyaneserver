@@ -13,7 +13,7 @@ cmake --build build -j
 ./build/cyane
 ```
 
-单元测试（589 项）：`cmake --build build -j4 && ./build/cyane_tests`
+单元测试（627 项）：`cmake --build build -j4 && ./build/cyane_tests`
 
 ## 目标
 
@@ -92,10 +92,10 @@ C++23（clang）· CMake 3.25+ · lld · zlib-ng · OpenSSL · liburing · 内�
 - **种子系统**：`config/server.toml` 的 `seed`（空=随机、数字=直取、文本=Java `String.hashCode`），持久化到 `level.dat` 的 `RandomSeed`，`/seed` 动态读取。
 - **旁观者模式与动作同步**：`PlayerInfo` 动作序号对齐原版枚举（更新游戏模式=action 1，含广播给自己）；旁观者无敌/禁交互，切换时对他人销毁/重建自身实体；潜行/疾跑经 `EntityMetadata`（index 0，serializer 1）广播；破坏方块发射 `WorldEvent 2001` 粒子，挖掘裂纹动画按原版计时广播 `BlockBreakAnimation`。
 - **方块交互**：破坏/放置/碰撞检测/回滚，创造/生存模式。
-- **红石运行期**：World 变更观察 + 邻居更新队列 + 原版延迟调度；支持红石线（功率衰减与强电经普通方块传导）、拉杆/按钮/红石块、红石火把（2 tick 反相、60 tick 内 8 次翻转烧毁并 160 tick 恢复）、红石灯（4 tick 熄灭）、木门/铁门/活板门/栅栏门受电开关与手动状态保留；中继器（1–4 档 2–8 tick 延迟、侧向锁定、短脉冲延长、右键调档）、比较器（比较/减法模式、2 tick 延迟、侧输入、1–15 输出强度、右键切模式）。三维度独立 tick 并按维度广播；按钮回弹（石 20 / 木 30 tick）支持三维度；火把/按钮/拉杆悬空支撑破坏掉落与红石元件掉落映射已补齐。活塞/观察者/压力板/探测铁轨/阳光传感器/绊线，以及比较器读取容器与物品展示框尚未接入运行期；比较器输出强度暂为运行期状态，区块重载后需一次相邻更新重新计算。
-- **GameRules / 进度**：`spawnRadius` 接入原版 `getRandomizedSpawnPoint` 随机出生偏移；`announceAdvancements` / `recipe_unlocked` 级联与进度奖励（经验、配方解锁）已接入；`doTileDrops`、`keepInventory`、`doMobSpawning`、`doDaylightCycle`、`doWeatherCycle`、`mobGriefing` 等既有规则继续生效。
-- **配方书**：`UnlockRecipes`（INIT/ADD/REMOVE）在登录、配方解锁与 `/recipe` 操作时同步，配方数字 ID 对齐原版 `CraftingManager.REGISTRY`（11 个动态特殊配方 + 432 个 JSON 字典序配方）；玩家 `.dat` 读写原版 `recipeBook` NBT（`recipes` / `toBeDisplayed` / `isGuiOpen` / `isFilteringCraftable`）；处理客户端 `RecipeInfo` 的 SHOWN/SETTINGS 回报；`doLimitedCrafting` 已接入 2×2/3×3 合成结果判定。配方书自动摆放（`CraftRecipe`）仍待接入。
-- **进度同步**：`AdvancementManager` 按原版 `AdvancementTreeNode` 计算进度树 x/y 坐标；登录与进度变化时按原版可见性规则发送 `AdvancementInfo`（0x4D，含进度定义、标准/成就进度与首次同步标记），客户端据此显示进度界面与完成 toast；处理 `SeenAdvancements` 打开标签并回发 `SelectAdvancementsTab`。部分进度条件（如 `slept_in_bed` 等）仍待补齐。
+- **红石运行期**：World 变更观察 + 邻居更新队列 + 原版延迟调度；支持红石线（功率衰减与强电经普通方块传导）、拉杆/按钮/红石块、红石火把（2 tick 反相、60 tick 内 8 次翻转烧毁并 160 tick 恢复）、红石灯（4 tick 熄灭）、木门/铁门/活板门/栅栏门受电开关与手动状态保留；中继器（1–4 档 2–8 tick 延迟、侧向锁定、短脉冲延长、右键调档）、比较器（比较/减法模式、2 tick 延迟、侧输入、1–15 输出强度、右键切模式）；压力板（石/木/测重 15/150，原版 AABB 与实体过滤、tickRate 与音效）、阳光传感器（151/178 天光/celestialAngle 公式、20 tick 节拍、已加载区块发现与 `sky_light_at`）已接入。三维度独立 tick 并按维度广播；按钮回弹（石 20 / 木 30 tick）支持三维度；火把/按钮/拉杆悬空支撑破坏掉落与红石元件掉落映射已补齐。活塞/观察者/探测铁轨/绊线、比较器读取容器、151↔178 右键翻转及比较器输出持久化尚未接入。
+- **GameRules**：`spawnRadius` 接入原版 `getRandomizedSpawnPoint` 随机出生偏移；`doTileDrops`、`keepInventory`、`doMobSpawning`、`doDaylightCycle`、`doWeatherCycle`、`mobGriefing`、`reducedDebugInfo`、`announceAdvancements` 等既有规则继续生效；新增 `naturalRegeneration`（固定 food=20/saturation=5 的 FoodStats 分支 + Peaceful 路径）、`showDeathMessages`（死亡消息广播与 `CombatEvent(ENTITY_DIED)` 门控，/kill 与虚空走 outOfWorld）、`maxEntityCramming`（玩家与主世界生物每 tick AABB 计数、1/4 随机、6.0 CRAMMING 穿甲无击退伤害）。
+- **配方书**：`UnlockRecipes`（INIT/ADD/REMOVE）在登录、配方解锁与 `/recipe` 操作时同步，配方数字 ID 对齐原版 `CraftingManager.REGISTRY`（11 个动态特殊配方 + 432 个 JSON 字典序配方）；玩家 `.dat` 读写原版 `recipeBook` NBT（`recipes` / `toBeDisplayed` / `isGuiOpen` / `isFilteringCraftable`）；处理客户端 `RecipeInfo` 的 SHOWN/SETTINGS 回报；`doLimitedCrafting` 已接入 2×2/3×3 合成结果判定；客户端 `CraftRecipe` (0x12) 自动摆料已接入（shaped 含镜像/平移、shapeless、makeAll、候选/元数据、缺料清格并回 `PlaceGhostRecipe` 0x2B）。工作台窗口槽位修正为原版 0=结果/1..9=网格/10..45 背包；副手槽与动态特殊配方暂不参与摆料。
+- **进度同步**：`AdvancementManager` 按原版 `AdvancementTreeNode` 计算进度树 x/y 坐标；登录与进度变化时按原版可见性规则发送 `AdvancementInfo`（0x4D，含进度定义、标准/成就进度与首次同步标记），客户端据此显示进度界面与完成 toast；处理 `SeenAdvancements` 打开标签并回发 `SelectAdvancementsTab`。条件匹配器覆盖原版 28 个 trigger（战斗/物品/位置/实体/效果/信标/交易等，严格 fail-closed）；运行期已接 `inventory_changed`、`recipe_unlocked`、`placed_block`、`changed_dimension`、`consume_item`、`item_durability_changed`、`enter_block`、`player_killed_entity`、`entity_killed_player`；其余触发点（战斗/附魔/酿造/村民/床/信标/位置等）待后续接线。
 - **进度/配方命令**：`/advancement grant|revoke|test`（`only` / `until` / `from` / `through` / `everything`，可指定单个 criterion）与 `/recipe give|take`（`*` 与多玩家选择器，支持 REMOVE 同步）已接入；请求投递到目标连接线程执行，结果经聊天框或控制台回发，含 Tab 补全。
 - **容器**：箱子、工作台、熔炉（含持久化存储与 shift-click 转移）。
 - **物品栏**：46 槽背包、点击事务、创造物品修改。
@@ -123,7 +123,7 @@ cmake --build build -j4
 
 另外建议装 `ninja` 后改用 `-G Ninja`，比 Make 并行调度更高效。
 
-迭代时尽量只跑相关用例，避免每次等待全部 589 项：
+迭代时尽量只跑相关用例，避免每次等待全部 627 项：
 
 ```bash
 CYANE_TEST_FILTER=light ./build/cyane_tests       # 名字包含 light 的用例

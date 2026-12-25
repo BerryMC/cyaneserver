@@ -149,6 +149,7 @@ void Connection::tick(std::uint64_t now_ms) {
         --hurt_resistant_ticks_;
     }
     ++ticks_since_last_swing_;
+    ++ticks_existed_;
     // 先投递他人广播来的消息（进入 play 后 hub_entry_ 有效）
     drain_mailbox();
     // 挖掘裂纹进度推进
@@ -159,6 +160,8 @@ void Connection::tick(std::uint64_t now_ms) {
     send_pending_chunks(kChunkPerTick);
     // 检测并拾取附近掉落物
     collect_items(now_ms);
+    apply_entity_cramming();
+    apply_natural_regeneration();
     // 首次进入 play：以当前时间作为存活基线
     if (last_keepalive_recv_ms_ == 0) {
         last_keepalive_recv_ms_ = now_ms;
@@ -200,7 +203,7 @@ void Connection::drain_mailbox() {
     }
     for (const auto& msg : pending) {
         if (msg.kill_flag) {
-            kill_player();
+            kill_player(DeathCause::out_of_world);
             continue;
         }
         if (msg.gamemode >= 0) {

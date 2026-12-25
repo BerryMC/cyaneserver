@@ -12,6 +12,7 @@
 #include "cyane/game/command.hpp"
 #include "cyane/game/server.hpp"
 #include "cyane/item/item_stack.hpp"
+#include "cyane/net/player_hub.hpp"
 #include "cyane/proto/frame.hpp"
 #include "cyane/proto/packet_ids.hpp"
 #include <atomic>
@@ -349,6 +350,25 @@ CYANE_TEST(integration_login_start_enters_world) {
         return false;
     };
 
+    // CPacketPlaceRecipe：配方书点击自动摆放（stick 393 → 2×2 网格 + 结果槽 280）
+    {
+        cyane::ByteWriter craft;
+        craft.u8(0);          // 玩家背包窗口
+        craft.varint(393);    // minecraft:stick 网络 ID
+        craft.boolean(false); // makeAll
+        CYANE_CHECK(client->send_compressed_packet(cyane::proto::play_sb::kCraftRecipe,
+                                                   craft.data()));
+        CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+            if (id != cyane::proto::play_cb::kSetSlot) {
+                return false;
+            }
+            const auto window = pr.u8().value_or(255);
+            const auto slot = pr.i16().value_or(-1);
+            const auto item_id = pr.i16().value_or(-1);
+            return window == 0 && slot == 0 && item_id == 280;
+        }));
+    }
+
     // 控制台 /advancement grant：目标连接执行并回发 AdvancementInfo（含 story/root）
     CYANE_CHECK(cyane::game::CommandDispatcher::execute(
         console, *srv, "advancement grant Notch only minecraft:story/root"));
@@ -467,6 +487,111 @@ CYANE_TEST(integration_login_start_enters_world) {
                    "Granted the criterion 'crafting_table' of advancement 'minecraft:story/root' "
                    "to Notch") != std::string::npos;
     }));
+
+    // GameRules：naturalRegeneration 受伤后按原版饱食度分支回血
+    CYANE_CHECK(srv->hub() != nullptr);
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv,
+                                                        "gamemode survival Notch"));
+    if (srv->hub() != nullptr) {
+        CYANE_CHECK(srv->hub()->send_damage(static_cast<std::uint32_t>(own_entity_id), 5.0f, 0.0,
+                                            0.0));
+        CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader& pr, cyane::Bytes const&) {
+            if (id != cyane::proto::play_cb::kUpdateHealth) {
+                return false;
+            }
+            const auto health = pr.f32().value_or(0.0f);
+            return health > 15.0f && health <= 20.0f;
+        }));
+    }
+
+    // GameRules：showDeathMessages=true 时 /kill 广播 outOfWorld 死亡消息 + CombatEvent
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv, "kill Notch"));
+    bool saw_death_combat = false;
+    bool saw_death_chat = false;
+    for (int i = 0; i < 20000 && !(saw_death_combat && saw_death_chat); ++i) {
+        auto packet = client->receive_compressed_packet();
+        if (!packet) {
+            break;
+        }
+        cyane::ByteReader pr{*packet};
+        const auto id = pr.varint().value_or(-1);
+        if (id == cyane::proto::play_cb::kKeepAlive) {
+            respond_keepalive(pr);
+            continue;
+        }
+        if (id == cyane::proto::play_cb::kDisconnect) {
+            break;
+        }
+        if (id == cyane::proto::play_cb::kCombatEvent) {
+            const auto event = pr.varint().value_or(-1);
+            const auto victim = pr.varint().value_or(-1);
+            (void)pr.i32();
+            const auto message = pr.string().value_or("");
+            if (event == 2 && victim == own_entity_id &&
+                message.find("death.attack.outOfWorld") != std::string::npos &&
+                message.find("Notch") != std::string::npos) {
+                saw_death_combat = true;
+            }
+        } else if (id == cyane::proto::play_cb::kChatMessage) {
+            const auto message = pr.string().value_or("");
+            if (message.find("death.attack.outOfWorld") != std::string::npos &&
+                message.find("Notch") != std::string::npos) {
+                saw_death_chat = true;
+            }
+        }
+    }
+    CYANE_CHECK(saw_death_combat);
+    CYANE_CHECK(saw_death_chat);
+
+    // 重生后关闭 showDeathMessages：CombatEvent 死亡消息为空且不广播死亡聊天
+    {
+        cyane::ByteWriter respawn;
+        respawn.varint(0);
+        CYANE_CHECK(client->send_compressed_packet(cyane::proto::play_sb::kClientCommand,
+                                                   respawn.data()));
+        CYANE_CHECK(read_until([](std::int32_t id, cyane::ByteReader&, cyane::Bytes const&) {
+            return id == cyane::proto::play_cb::kRespawn;
+        }));
+    }
+    console.messages.clear();
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv,
+                                                        "gamerule showDeathMessages false"));
+    CYANE_CHECK(!srv->game_rules().get_bool("showDeathMessages"));
+    CYANE_CHECK(cyane::game::CommandDispatcher::execute(console, *srv, "kill Notch"));
+    bool saw_empty_combat = false;
+    bool saw_out_of_world_chat = false;
+    for (int i = 0; i < 20000 && !saw_empty_combat; ++i) {
+        auto packet = client->receive_compressed_packet();
+        if (!packet) {
+            break;
+        }
+        cyane::ByteReader pr{*packet};
+        const auto id = pr.varint().value_or(-1);
+        if (id == cyane::proto::play_cb::kKeepAlive) {
+            respond_keepalive(pr);
+            continue;
+        }
+        if (id == cyane::proto::play_cb::kDisconnect) {
+            break;
+        }
+        if (id == cyane::proto::play_cb::kCombatEvent) {
+            const auto event = pr.varint().value_or(-1);
+            const auto victim = pr.varint().value_or(-1);
+            (void)pr.i32();
+            const auto message = pr.string().value_or("");
+            if (event == 2 && victim == own_entity_id &&
+                message.find("outOfWorld") == std::string::npos) {
+                saw_empty_combat = true;
+            }
+        } else if (id == cyane::proto::play_cb::kChatMessage) {
+            const auto message = pr.string().value_or("");
+            if (message.find("death.attack.outOfWorld") != std::string::npos) {
+                saw_out_of_world_chat = true;
+            }
+        }
+    }
+    CYANE_CHECK(saw_empty_combat);
+    CYANE_CHECK(!saw_out_of_world_chat);
 }
 
 CYANE_TEST(integration_old_protocol_gets_outdated_message) {
